@@ -1,0 +1,512 @@
+"""Loopback-only desktop window for the room and layer editor."""
+import base64
+import ctypes as C
+from ctypes import wintypes as W
+import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import mimetypes
+import os
+from pathlib import Path
+import queue
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import webbrowser
+
+WEB = Path(__file__).with_name("web")
+DATA = Path(os.environ["LOCALAPPDATA"]) / "BongoCatParty"
+MAX_BODY = 18 * 1024 * 1024
+
+
+class JobLimits(C.Structure):
+    _fields_ = [
+        ("process_time", C.c_longlong), ("job_time", C.c_longlong), ("flags", W.DWORD),
+        ("min_working_set", C.c_size_t), ("max_working_set", C.c_size_t),
+        ("process_limit", W.DWORD), ("affinity", C.c_size_t),
+        ("priority", W.DWORD), ("scheduling", W.DWORD),
+    ]
+
+
+class JobInfo(C.Structure):
+    _fields_ = [("limits", JobLimits), ("io_stats", C.c_ulonglong * 6),
+                ("memory_limits_and_peaks", C.c_size_t * 4)]
+
+
+class BrowserJob:
+    """Keep the editor's private browser, helpers and GPU process together."""
+
+    def __init__(self, process):
+        self.kernel = C.WinDLL("kernel32", use_last_error=True)
+        self.kernel.CreateJobObjectW.argtypes = [C.c_void_p, W.LPCWSTR]
+        self.kernel.CreateJobObjectW.restype = W.HANDLE
+        self.kernel.SetInformationJobObject.argtypes = [W.HANDLE, W.INT, C.c_void_p, W.DWORD]
+        self.kernel.OpenProcess.argtypes = [W.DWORD, W.BOOL, W.DWORD]
+        self.kernel.OpenProcess.restype = W.HANDLE
+        self.kernel.AssignProcessToJobObject.argtypes = [W.HANDLE, W.HANDLE]
+        self.kernel.CloseHandle.argtypes = [W.HANDLE]
+        self.handle = self.kernel.CreateJobObjectW(None, None)
+        if not self.handle:
+            raise C.WinError(C.get_last_error())
+        try:
+            info = JobInfo()
+            info.limits.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            if not self.kernel.SetInformationJobObject(self.handle, 9, C.byref(info), C.sizeof(info)):
+                raise C.WinError(C.get_last_error())
+            proc = self.kernel.OpenProcess(0x101, False, process.pid)  # TERMINATE | SET_QUOTA
+            if not proc:
+                raise C.WinError(C.get_last_error())
+            try:
+                if not self.kernel.AssignProcessToJobObject(self.handle, proc):
+                    raise C.WinError(C.get_last_error())
+            finally:
+                self.kernel.CloseHandle(proc)
+        except OSError:
+            self.close()
+            raise
+
+    def close(self):
+        if self.handle:
+            self.kernel.CloseHandle(self.handle)
+            self.handle = None
+
+
+def browser_path():
+    for variable in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+        base = os.environ.get(variable)
+        if base:
+            for suffix in ("Microsoft/Edge/Application/msedge.exe", "Google/Chrome/Application/chrome.exe"):
+                candidate = Path(base, suffix)
+                if candidate.is_file():
+                    return candidate
+    return None
+
+
+class DesktopUI:
+    def __init__(self, app):
+        self.app = app
+        self.root = app.root
+        self.actions = queue.Queue(maxsize=24)
+        self.token = secrets.token_urlsafe(24)
+        self.tab = None
+        self.browser_job = None
+        self.close_browser_at = None
+        self.show_after_close = False
+        self.seen_window = False
+        self.window_check = 0.
+        self.profile = None
+        self.closed = False
+        self.preview = None
+        self.port = None
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), self.handler())
+        self.origin = f"http://127.0.0.1:{self.server.server_port}"
+        self.url = f"{self.origin}/{self.token}/"
+        self.root.withdraw()
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.root.after(25, self.poll)
+        self.show()
+
+    def handler(self):
+        ui = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def answer(self, data, kind, status=200):
+                self.send_response(status)
+                self.send_header("Content-Type", kind)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; form-action 'none'")
+                self.end_headers()
+                self.wfile.write(data)
+
+            def relative(self):
+                prefix = "/" + ui.token + "/"
+                if self.headers.get("Host") == ui.origin.removeprefix("http://") and self.path.startswith(prefix):
+                    return self.path[len(prefix):]
+                return None
+
+            def do_GET(self):
+                names = {"": "index.html", "style.css": "style.css", "main.js": "main.js",
+                         "constructor.js": "constructor.js"}
+                relative = self.relative()
+                if relative not in names:
+                    self.send_error(404)
+                    return
+                path = WEB / names[relative]
+                self.answer(path.read_bytes(), (mimetypes.guess_type(path)[0] or "text/html") + "; charset=utf-8")
+
+            def do_POST(self):
+                if (self.relative() != "api" or self.headers.get("Origin") != ui.origin or
+                        self.headers.get("Content-Type") != "application/json"):
+                    self.send_error(403)
+                    return
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if not 0 < length <= MAX_BODY:
+                        self.send_error(413)
+                        return
+                    self.connection.settimeout(8)
+                    data = json.loads(self.rfile.read(length))
+                    if not isinstance(data, dict):
+                        raise ValueError()
+                    result = queue.Queue(maxsize=1)
+                    ui.actions.put_nowait((data, result))
+                    response = result.get(timeout=180)
+                except (ValueError, RecursionError, OSError, queue.Full, queue.Empty):
+                    response = {"error": "Не удалось выполнить действие."}
+                try:
+                    self.answer(json.dumps(response, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+                except OSError:
+                    pass
+
+        return Handler
+
+    def show(self):
+        if self.closed:
+            return
+        if self.close_browser_at is not None:
+            self.show_after_close = True
+            return
+        if self.tab and self.tab.poll() is None:
+            window = self.browser_window()
+            if window:
+                C.windll.user32.ShowWindow(window, 9)
+                C.windll.user32.SetForegroundWindow(window)
+            elif self.seen_window:
+                self.show_after_close = True
+                self.hide()
+            return
+        self.release_browser()
+        browser = browser_path()
+        if browser:
+            if self.profile is None:
+                self.profile = tempfile.TemporaryDirectory(prefix="BongoParty-ui-")
+            self.seen_window = False
+            self.tab = subprocess.Popen([
+                str(browser), f"--user-data-dir={self.profile.name}", "--no-first-run",
+                "--no-default-browser-check", "--disable-background-mode", "--disable-features=Translate",
+                "--disable-extensions", "--disable-sync", "--disable-background-networking",
+                "--window-size=1040,810", f"--app={self.url}",
+            ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                self.browser_job = BrowserJob(self.tab)
+            except OSError:
+                # The window can still close Chromium normally under a restricted host job.
+                self.browser_job = None
+        else:
+            webbrowser.open(self.url)
+
+    def release_browser(self):
+        if self.browser_job:
+            self.browser_job.close()
+            self.browser_job = None
+        if self.tab and self.tab.poll() is not None:
+            self.tab = None
+
+    def browser_window(self):
+        if not self.tab or self.tab.poll() is not None:
+            return None
+        import ctypes as c
+        from ctypes import wintypes as w
+        user = c.windll.user32
+        found = []
+
+        @c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+        def pick(hwnd, arg):
+            pid = w.DWORD()
+            user.GetWindowThreadProcessId(hwnd, c.byref(pid))
+            title = c.create_unicode_buffer(256)
+            user.GetWindowTextW(hwnd, title, len(title))
+            if pid.value == self.tab.pid and title.value.startswith("BongoParty"):
+                found.append(hwnd)
+                return False
+            return True
+
+        user.EnumWindows(pick, 0)
+        if found:
+            self.seen_window = True
+        return found[0] if found else None
+
+    def hide(self):
+        if not self.tab or self.close_browser_at is not None:
+            return
+        window = self.browser_window()
+        if window:
+            C.windll.user32.ShowWindow(window, 0)
+            C.windll.user32.PostMessageW(window, 0x0010, 0, 0)  # WM_CLOSE
+        self.close_browser_at = time.monotonic() + 1.5
+
+    def poll_browser(self):
+        if not self.tab:
+            return
+        if self.tab.poll() is not None:
+            self.release_browser()
+            self.close_browser_at = None
+            if self.show_after_close:
+                self.show_after_close = False
+                self.show()
+            return
+        now = time.monotonic()
+        if self.close_browser_at is not None:
+            if now >= self.close_browser_at:
+                if self.browser_job:
+                    self.release_browser()
+                if self.tab and self.tab.poll() is None:
+                    self.tab.terminate()
+                self.close_browser_at = now + .5
+            return
+        if now >= self.window_check:
+            self.window_check = now + .2
+            window = self.browser_window()
+            if (window and C.windll.user32.IsIconic(window)) or (not window and self.seen_window):
+                self.hide()
+
+    def poll(self):
+        if self.closed:
+            return
+        self.poll_browser()
+        for _ in range(8):
+            try:
+                request, result = self.actions.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                result.put(self.dispatch(request))
+            except Exception as exc:
+                result.put({"error": str(exc) or "Не удалось выполнить действие."})
+        if not self.closed:
+            self.root.after(40, self.poll)
+
+    def state(self):
+        from network import ROOM_LIMIT
+        app = self.app
+        return dict(nick=app.nick.get(), model=app.model.get(), models=list(app.models),
+                    mode=app.transport.get(), modes=list(app.mode.cget("values")),
+                    address=app.address.get(), code=app.code.get(), status=app.status.get(),
+                    busy=str(app.leave.cget("state")) == "normal", connected=app.client is not None,
+                    count=len(app.pets), savedRoom=bool(app.saved_room), maxPlayers=ROOM_LIMIT)
+
+    def dispatch(self, data):
+        app = self.app
+        command = data.get("action")
+        status = self.state()
+        if command == "state":
+            return status
+        if command == "hide":
+            self.root.after(100, self.hide)
+        elif command == "leave":
+            app.disconnect()
+        elif command == "resume" and not status["busy"]:
+            app.restore_room()
+        elif command == "invite" and status["connected"]:
+            text = status["code"]
+            if status["mode"] == status["modes"][1]:
+                text = f'{status["address"]}   Код: {text}'
+            return {"invite": text}
+        elif command == "pet-load" and not status["busy"]:
+            return self.read_pet(self.get_model(data.get("model")))
+        elif command == "pet-save" and not status["busy"]:
+            self.write_pet(data.get("name"), data.get("layers"))
+            return self.state()
+        elif command == "layers" and not status["busy"]:
+            return self.read_layers(self.get_model(data.get("model")))
+        elif command == "preview" and not status["busy"]:
+            return self.get_preview(self.get_model(data.get("model")))
+        elif not status["busy"]:
+            model = data.get("model")
+            if isinstance(model, str) and model in app.models:
+                app.model.set(model)
+            if command == "pick":
+                app.choose()
+            elif command == "save":
+                from pet_layers import read_document
+                selected = self.get_model(model)
+                if read_document(selected):
+                    raise ValueError("Откройте этого питомца в Конструкторе.")
+                self.write_layers(selected, data.get("layers"))
+            elif command in ("host", "join"):
+                mode = data.get("mode")
+                if mode not in status["modes"]:
+                    raise ValueError("Выберите способ подключения.")
+                if mode != app.transport.get():
+                    app.transport.set(mode)
+                    app.mode_changed()
+                for key, limit in (("nick", 48), ("address", 200), ("code", 512)):
+                    value = data.get(key, "")
+                    if not isinstance(value, str) or len(value) > limit:
+                        raise ValueError("Проверьте параметры комнаты.")
+                    getattr(app, key).set(value)
+                app.connect(command == "host")
+        return self.state()
+
+    def get_model(self, key):
+        if not isinstance(key, str) or key not in self.app.models:
+            raise ValueError("Выберите модель питомца.")
+        return self.app.models[key]
+
+    def read_layers(self, model):
+        from layers import load_layers
+        from layers import image_path
+        result = []
+        for layer in load_layers(model):
+            image = image_path(model, layer["file"])
+            raw = base64.b64encode(image.read_bytes()).decode()
+            result.append(dict(layer, image="data:image/png;base64," + raw))
+        return {"layers": result}
+
+    def read_pet(self, model):
+        from pet_layers import read_document
+        from layers import image_path
+        document = read_document(model)
+        if not document:
+            raise ValueError("Выберите питомца, созданного в редакторе слоёв.")
+        images = {}
+        for layer in document["layers"]:
+            for field in ("image", "alternate"):
+                ref = layer[field]
+                if ref and ref not in images:
+                    images[ref] = "data:image/png;base64," + base64.b64encode(image_path(model, ref).read_bytes()).decode()
+        return dict(name=model.name.removesuffix(".model3.json"), layers=[
+            {**layer, "image": images[layer["image"]], "alternate": images.get(layer["alternate"])}
+            for layer in document["layers"]])
+
+    def write_pet(self, name, records):
+        from model_share import model_key, _safe_name
+        from pet_layers import validate, MAX_LAYERS
+        from layers import import_image
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > 60:
+            raise ValueError("Введите имя питомца (до 60 символов).")
+        filename = _safe_name(name.strip() + ".model3.json")
+        if "/" in filename or not isinstance(records, list) or not 1 <= len(records) <= MAX_LAYERS:
+            raise ValueError("Проверьте имя и количество слоёв.")
+        variants = DATA / "designs"
+        variants.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="pet-", dir=variants) as temporary:
+            stage = Path(temporary) / "model"
+            stage.mkdir()
+            model = stage / filename
+            model.write_text('{"BongoPartyLayers":1}', "utf-8")
+            layers = []
+            for item in records:
+                if not isinstance(item, dict):
+                    raise ValueError("Некорректный слой.")
+                layer = dict(item)
+                for field in ("image", "alternate"):
+                    data = layer.get(field)
+                    if data is None and field == "alternate":
+                        continue
+                    if not isinstance(data, str) or not data.startswith("data:image/png;base64,"):
+                        raise ValueError("Добавьте картинку для каждого слоя.")
+                    layer[field] = import_image(model, base64.b64decode(data.partition(",")[2], validate=True))
+                layers.append(layer)
+            document = validate({"version": 1, "layers": layers})
+            (stage / "pet-layer-model.json").write_text(json.dumps(document, ensure_ascii=False), "utf-8")
+            result = variants / model_key(model)
+            if not result.exists():
+                stage.rename(result)
+            self.app.select_model(result / filename)
+
+    def get_preview(self, model):
+        from pet_layers import read_document, load_images, LayerState
+        document = read_document(model)
+        if document:
+            from io import BytesIO
+            stream = BytesIO()
+            LayerState(document).render(load_images(model, document), (400, 320), 0).save(stream, format="PNG")
+            return {"image": "data:image/png;base64," + base64.b64encode(stream.getvalue()).decode()}
+        identity = self.app.identities[model]
+        if self.preview is None:
+            self.preview = tempfile.TemporaryDirectory(prefix="BongoParty-preview-")
+        target = Path(self.preview.name, f"{identity}.png")
+        if target.is_file():
+            try:
+                return {"image": "data:image/png;base64," + base64.b64encode(target.read_bytes()).decode()}
+            except OSError:
+                return {}
+        if getattr(self, "preview_active", None) is None or self.preview_active.poll() is not None:
+            args = [sys.executable, "--render"] if getattr(sys, "frozen", False) else [sys.executable, str(Path(__file__).with_name("render.py"))]
+            self.preview_active = subprocess.Popen([
+                *args, str(model), "0", "0", "400", "320", "--preview", str(target)
+            ], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                creationflags=subprocess.CREATE_NO_WINDOW)
+        return {}
+
+    def write_layers(self, model, records):
+        from layers import import_image, save_layers
+        from model_share import model_files, model_key
+        if not isinstance(records, list) or len(records) > 16:
+            raise ValueError("Можно сохранить до 16 слоёв.")
+        variants = DATA / "designs"
+        variants.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="editing-", dir=variants) as temporary:
+            stage = Path(temporary, "model")
+            stage.mkdir()
+            sprite_files = set()
+            sprite = model.parent / "bongoparty-sprite.json"
+            if sprite.is_file():
+                spec = json.loads(sprite.read_text("utf-8"))
+                sprite_files.update(spec.get("layers", []))
+                sprite_files.update(spec.get("frames", {}).values())
+                if spec.get("blink"):
+                    sprite_files.add(spec["blink"])
+            for source in model_files(model):
+                relative = source.relative_to(model.parent)
+                if relative.name == "bongoparty.layers.json" or (relative.parts[0] == "bongoparty-layers" and relative.as_posix() not in sprite_files):
+                    continue
+                destination = stage / relative
+                destination.parent.mkdir(exist_ok=True, parents=True)
+                shutil.copyfile(source, destination)
+            copied = stage / model.name
+            saved = []
+            for item in records:
+                image = item.get("image", "") if isinstance(item, dict) else ""
+                if not isinstance(image, str) or not image.startswith("data:image/png;base64,"):
+                    raise ValueError("Добавьте PNG для каждого слоя.")
+                png = base64.b64decode(image.partition(",")[2], validate=True)
+                saved.append(dict(file=import_image(copied, png), side=item.get("side"), trigger=item.get("trigger"),
+                                  x=item.get("x"), y=item.get("y"), scale=item.get("scale")))
+            save_layers(copied, saved)
+            identity = model_key(copied)
+            result = variants / identity
+            if not result.exists():
+                try:
+                    stage.rename(result)
+                except FileExistsError:
+                    pass
+            self.app.select_model(result / model.name)
+            message = "Оформление сохранено. Выбрана новая версия питомца."
+            if isinstance(self.app.status, str):
+                self.app.status = message
+            else:
+                self.app.status.set(message)
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        self.release_browser()
+        self.server.shutdown()
+        self.server.server_close()
+        for proc in (self.tab, getattr(self, "preview_active", None)):
+            if proc and proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(1)
+                except subprocess.TimeoutExpired:
+                    pass
+        for directory in (self.profile, self.preview):
+            if directory:
+                try:
+                    directory.cleanup()
+                except OSError:
+                    pass
+

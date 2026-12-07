@@ -1,0 +1,241 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index bf75d42..9093adb 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -982,6 +982,7 @@ dependencies = [
+  "objc2-foundation 0.3.2",
+  "objc2-quartz-core 0.3.2",
+  "raw-window-handle",
++ "serde_json",
+  "thiserror 2.0.21",
+  "windows 0.62.2",
+ ]
+diff --git a/crates/bongocat-app/build.rs b/crates/bongocat-app/build.rs
+index 3fdaf42..34aea54 100644
+--- a/crates/bongocat-app/build.rs
++++ b/crates/bongocat-app/build.rs
+@@ -37,7 +37,8 @@ fn main() {
+         validate_png,
+     );
+ 
+-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
++    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
++        && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+         println!("cargo::rerun-if-changed={WINDOWS_RESOURCE_FILE}");
+         let version = std::env::var("CARGO_PKG_VERSION")
+             .expect("Cargo must provide CARGO_PKG_VERSION to the build script");
+diff --git a/crates/bongocat-live2d/build.rs b/crates/bongocat-live2d/build.rs
+index 49d8391..a2bf9aa 100644
+--- a/crates/bongocat-live2d/build.rs
++++ b/crates/bongocat-live2d/build.rs
+@@ -11,12 +11,15 @@ fn main() {
+     match target.as_str() {
+         "aarch64-apple-darwin" => link_static_core(vendor.join("lib/macos/arm64")),
+         "x86_64-apple-darwin" => link_static_core(vendor.join("lib/macos/x86_64")),
+-        "x86_64-pc-windows-msvc" => {
++        "x86_64-pc-windows-msvc" | "x86_64-pc-windows-gnu" => {
+             println!(
+                 "cargo:rustc-link-search=native={}",
+                 vendor.join("lib/windows/x86_64/143").display()
+             );
+             println!("cargo:rustc-link-lib=static=Live2DCubismCore_MD");
++            if target.ends_with("-gnu") {
++                println!("cargo:rustc-link-lib=dylib=ucrtbase");
++            }
+         }
+         _ => {}
+     }
+diff --git a/crates/bongocat-overlay/Cargo.toml b/crates/bongocat-overlay/Cargo.toml
+index d85b340..9ea5c6c 100644
+--- a/crates/bongocat-overlay/Cargo.toml
++++ b/crates/bongocat-overlay/Cargo.toml
+@@ -16,6 +16,7 @@ bongocat-render.workspace = true
+ bongocat-runtime.workspace = true
+ raw-window-handle.workspace = true
+ thiserror.workspace = true
++serde_json.workspace = true
+ 
+ [target.'cfg(target_os = "macos")'.dependencies]
+ core-graphics-types = "=0.2.0"
+diff --git a/crates/bongocat-overlay/src/lib.rs b/crates/bongocat-overlay/src/lib.rs
+index d0bf6bc..233f9d7 100644
+--- a/crates/bongocat-overlay/src/lib.rs
++++ b/crates/bongocat-overlay/src/lib.rs
+@@ -131,3 +131,13 @@ pub use product_session::{
+ };
+ pub use report::{OverlayTickOutcome, ProductOverlayReport};
+ pub use timing::{FrameTimingSummary, PreviewReport};
++
++#[cfg(target_os = "windows")]
++pub fn run_party_native_probe(path: &std::path::Path, seconds: u64) -> Result<(), OverlayError> {
++    windows::run_party_probe(path, seconds)
++}
++
++#[cfg(target_os = "windows")]
++pub fn run_party_native_worker() -> Result<(), OverlayError> {
++    windows::run_party_worker()
++}
+diff --git a/crates/bongocat-overlay/src/windows/mod.rs b/crates/bongocat-overlay/src/windows/mod.rs
+index 02e3eed..5cc4374 100644
+--- a/crates/bongocat-overlay/src/windows/mod.rs
++++ b/crates/bongocat-overlay/src/windows/mod.rs
+@@ -12,6 +12,8 @@ mod pipelines;
+ mod renderer;
+ mod session;
+ mod switch_preview;
++mod party_worker;
++pub(crate) use party_worker::run_party_worker;
+ #[cfg(test)]
+ mod tests;
+ mod textures;
+diff --git a/crates/bongocat-overlay/src/windows/pipelines.rs b/crates/bongocat-overlay/src/windows/pipelines.rs
+index cd319e9..87dc920 100644
+--- a/crates/bongocat-overlay/src/windows/pipelines.rs
++++ b/crates/bongocat-overlay/src/windows/pipelines.rs
+@@ -150,6 +150,7 @@ pub(crate) struct LayerUniforms {
+     pub(crate) scale_offset: [f32; 4],
+ }
+ 
++#[derive(Clone)]
+ pub(crate) struct Pipelines {
+     pub(crate) vertex_shader: ID3D11VertexShader,
+     pub(crate) fragment_shader: ID3D11PixelShader,
+diff --git a/crates/bongocat-overlay/src/windows/renderer.rs b/crates/bongocat-overlay/src/windows/renderer.rs
+index 9fef91a..25dd2d0 100644
+--- a/crates/bongocat-overlay/src/windows/renderer.rs
++++ b/crates/bongocat-overlay/src/windows/renderer.rs
+@@ -101,6 +101,21 @@ pub(crate) struct Renderer {
+     pub(crate) _not_send_or_sync: std::marker::PhantomData<Rc<()>>,
+ }
+ 
++thread_local! {
++    static PARTY_DEVICE: std::cell::RefCell<Option<(ID3D11Device, ID3D11DeviceContext)>> =
++        const { std::cell::RefCell::new(None) };
++    static PARTY_PIPELINES: std::cell::RefCell<Option<Pipelines>> =
++        const { std::cell::RefCell::new(None) };
++    static PARTY_COMPOSITION: std::cell::RefCell<Option<IDCompositionDevice>> =
++        const { std::cell::RefCell::new(None) };
++}
++
++pub(crate) fn release_party_graphics() {
++    PARTY_COMPOSITION.with(|slot| drop(slot.borrow_mut().take()));
++    PARTY_PIPELINES.with(|slot| drop(slot.borrow_mut().take()));
++    PARTY_DEVICE.with(|slot| drop(slot.borrow_mut().take()));
++}
++
+ impl Renderer {
+     pub(crate) fn create(
+         window: &OverlayWindow,
+@@ -118,7 +133,17 @@ impl Renderer {
+         frame: &RenderFrame,
+         options: OverlaySessionOptions,
+     ) -> WindowsResult<Self> {
+-        let (device, context) = unsafe { create_d3d11_device()? };
++        let (device, context) = if std::env::var_os("BONGOPARTY_SHARED_D3D").is_some() {
++            PARTY_DEVICE.with(|slot| {
++                let mut slot = slot.borrow_mut();
++                if slot.is_none() {
++                    *slot = Some(unsafe { create_d3d11_device()? });
++                }
++                Ok::<_, windows::core::Error>(slot.as_ref().expect("device just initialized").clone())
++            })?
++        } else {
++            unsafe { create_d3d11_device()? }
++        };
+         let dxgi_device: IDXGIDevice = device.cast()?;
+         let adapter: IDXGIAdapter = unsafe { dxgi_device.GetAdapter()? };
+         let memory_adapter: IDXGIAdapter3 = adapter.cast()?;
+@@ -160,7 +185,17 @@ impl Renderer {
+             None
+         } else {
+             let composition_device: IDCompositionDevice =
+-                unsafe { DCompositionCreateDevice(&dxgi_device)? };
++                if std::env::var_os("BONGOPARTY_SHARED_D3D").is_some() {
++                    PARTY_COMPOSITION.with(|slot| {
++                        let mut slot = slot.borrow_mut();
++                        if slot.is_none() {
++                            *slot = Some(unsafe { DCompositionCreateDevice(&dxgi_device)? });
++                        }
++                        Ok::<_, windows::core::Error>(slot.as_ref().expect("composition just initialized").clone())
++                    })?
++                } else {
++                    unsafe { DCompositionCreateDevice(&dxgi_device)? }
++                };
+             let target = unsafe { composition_device.CreateTargetForHwnd(window.hwnd, true)? };
+             let visual = unsafe { composition_device.CreateVisual()? };
+             // The default DirectComposition layer opacity mode treats this visual's
+@@ -187,7 +222,17 @@ impl Renderer {
+             create_render_target(&device, &back_buffer, COMPOSITION_RENDER_TARGET_FORMAT)?
+         };
+         let staging_texture = unsafe { create_staging_texture(&device, &back_buffer)? };
+-        let pipelines = unsafe { create_pipelines(&device)? };
++        let pipelines = if std::env::var_os("BONGOPARTY_SHARED_D3D").is_some() {
++            PARTY_PIPELINES.with(|slot| {
++                let mut slot = slot.borrow_mut();
++                if slot.is_none() {
++                    *slot = Some(unsafe { create_pipelines(&device)? });
++                }
++                Ok::<_, windows::core::Error>(slot.as_ref().expect("pipelines just initialized").clone())
++            })?
++        } else {
++            unsafe { create_pipelines(&device)? }
++        };
+         let model = unsafe {
+             GpuModel::prepare(
+                 &device,
+diff --git a/crates/bongocat-overlay/src/windows/switch_preview.rs b/crates/bongocat-overlay/src/windows/switch_preview.rs
+index 86abe14..1cc352c 100644
+--- a/crates/bongocat-overlay/src/windows/switch_preview.rs
++++ b/crates/bongocat-overlay/src/windows/switch_preview.rs
+@@ -385,3 +385,36 @@ pub(crate) fn preview_input_bindings(model_id: &str) -> InputBindings {
+     };
+     InputBindings::with_gamepad_hands(key_hands, gamepad_hands)
+ }
++
++/// Benchmark a single native Live2D pet using the Windows DirectComposition renderer.
++/// This isolated probe keeps the BongoParty release untouched.
++pub fn run_party_probe(model_root: &std::path::Path, seconds: u64) -> Result<(), crate::OverlayError> {
++    let parent = model_root.parent().ok_or_else(|| crate::OverlayError::new("missing model parent"))?;
++    let id = model_root.file_name().and_then(|v| v.to_str()).ok_or_else(|| crate::OverlayError::new("invalid model name"))?;
++    let id = ModelId::parse(id).map_err(|e| crate::OverlayError::new(e.to_string()))?;
++    let catalog = PresetModelCatalog::open(parent, ModelPackageLimits::default()).map_err(|e| crate::OverlayError::new(e.to_string()))?;
++    let model = std::sync::Arc::new(catalog.load(&id).map_err(|e| crate::OverlayError::new(e.to_string()))?);
++    let (runtime, consumer) = RuntimeOwner::start_with_rendering(true, 64);
++    let client = runtime.client();
++    client.wait_for_revision(1, RUNTIME_TIMEOUT).ok_or_else(|| crate::OverlayError::new("runtime startup timed out"))?;
++    let (token, frame) = prepare_switch_frame(&client, &consumer, model, std::sync::Arc::new(preview_input_bindings(id.as_str())))?;
++    let _com = ComApartment::initialize()?;
++    let mut overlay = NativeOverlay::create(&frame, OverlaySessionOptions::default(), None, None, None)?;
++    overlay.draw(true)?;
++    let captured = overlay.renderer.draw_capturing(true)?;
++    let cover = crate::cover::encode_cover(captured)?;
++    std::fs::write("party_native_probe.png", cover.png()).map_err(|e| crate::OverlayError::new(e.to_string()))?;
++    overlay.set_visible(true)?;
++    report_model_commit(&client, &consumer, token, ModelCommitOutcome::Prepared)?;
++    let start = std::time::Instant::now();
++    while start.elapsed() < std::time::Duration::from_secs(seconds) {
++        pump_window_messages();
++        let _ = consumer.take_latest();
++        overlay.draw(false)?;
++        std::thread::sleep(std::time::Duration::from_millis(33));
++    }
++    drop(overlay);
++    runtime.shutdown(RUNTIME_TIMEOUT).map_err(|e| crate::OverlayError::new(e.to_string()))?;
++    Ok(())
++}
++
+diff --git a/crates/bongocat-overlay/src/windows/textures.rs b/crates/bongocat-overlay/src/windows/textures.rs
+index 2fa3300..d872b67 100644
+--- a/crates/bongocat-overlay/src/windows/textures.rs
++++ b/crates/bongocat-overlay/src/windows/textures.rs
+@@ -138,6 +138,10 @@ impl GpuModel {
+         let key_textures = resources
+             .key_assets
+             .iter()
++            .filter(|asset| {
++                std::env::var_os("BONGOPARTY_SHARED_D3D").is_none()
++                    || asset.path.file_name().is_some_and(|name| name == "KeyA.png")
++            })
+             .map(|asset| {
+                 let texture = TextureAsset {
+                     id: TextureId::new(asset.id.index()),

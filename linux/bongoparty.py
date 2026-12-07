@@ -1,0 +1,528 @@
+import argparse
+import base64
+import io
+import importlib.util
+import json
+import os
+import queue
+import secrets
+import socket
+import subprocess
+import sys
+import threading
+import time
+import webbrowser
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("GtkLayerShell", "0.1")
+from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, GtkLayerShell
+from PIL import Image
+
+SOURCE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SOURCE / "windows"))
+os.environ.setdefault("LOCALAPPDATA", str(Path.home()))
+import webui
+from model_share import ModelShare, model_key
+from network import Client, Relay, ROOM_LIMIT
+from pet_layers import LayerState, load_images, matching, read_document
+
+DATA = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "BongoParty"
+webui.DATA = DATA
+MODES = ["Интернет", "Локальная сеть / VPN"]
+SIZE = (200, 160)
+
+
+def read_json(path, default):
+    try:
+        return json.loads(path.read_text("utf-8"))
+    except (OSError, ValueError):
+        return default
+
+
+def save_json(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(value, ensure_ascii=False), "utf-8")
+    temporary.replace(path)
+
+
+def png_uri(image):
+    stream = io.BytesIO()
+    image.save(stream, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(stream.getvalue()).decode()
+
+
+def lan_address(port):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        try:
+            probe.connect(("192.0.2.1", 9))
+            return f"{probe.getsockname()[0]}:{port}"
+        except OSError:
+            return f"127.0.0.1:{port}"
+
+
+class Surface:
+    def __init__(self, owner, slot):
+        self.owner = owner
+        self.window = Gtk.Window()
+        self.window.set_app_paintable(True)
+        self.window.set_visual(self.window.get_screen().get_rgba_visual())
+        GtkLayerShell.init_for_window(self.window)
+        GtkLayerShell.set_namespace(self.window, "bongoparty-pet")
+        GtkLayerShell.set_layer(self.window, GtkLayerShell.Layer.OVERLAY)
+        GtkLayerShell.set_keyboard_mode(self.window, GtkLayerShell.KeyboardMode.NONE)
+        GtkLayerShell.set_anchor(self.window, GtkLayerShell.Edge.BOTTOM, True)
+        GtkLayerShell.set_anchor(self.window, GtkLayerShell.Edge.RIGHT, True)
+        self.right, self.bottom = 12 + slot % 3 * 210, 12 + slot // 3 * 200
+        self.place()
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.picture = Gtk.Image()
+        self.label = Gtk.Label()
+        self.label.set_ellipsize(3)
+        self.label.set_max_width_chars(23)
+        badge = Gtk.EventBox()
+        badge.get_style_context().add_class("pet-badge")
+        badge.add(self.label)
+        badge.connect("button-press-event", self.press)
+        badge.connect("button-release-event", self.release)
+        badge.connect("motion-notify-event", self.drag)
+        badge.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK | Gdk.EventMask.POINTER_MOTION_MASK)
+        box.pack_start(self.picture, False, False, 0)
+        box.pack_start(badge, False, False, 0)
+        self.window.add(box)
+        self.drag_origin = None
+        self.previous = None
+        self.draw(Image.new("RGBA", SIZE))
+        self.window.show_all()
+        self.options()
+
+    def place(self):
+        GtkLayerShell.set_margin(self.window, GtkLayerShell.Edge.RIGHT, self.right)
+        GtkLayerShell.set_margin(self.window, GtkLayerShell.Edge.BOTTOM, self.bottom)
+
+    def press(self, _widget, event):
+        if event.button == 3:
+            self.owner.open_settings()
+            return True
+        if event.button == 1 and not self.owner.locked:
+            self.drag_origin = event.x_root, event.y_root, self.right, self.bottom
+            return True
+        return False
+
+    def drag(self, _widget, event):
+        if self.drag_origin:
+            x, y, right, bottom = self.drag_origin
+            self.right = max(0, round(right + x - event.x_root))
+            self.bottom = max(0, round(bottom + y - event.y_root))
+            self.place()
+        return False
+
+    def release(self, *_):
+        self.drag_origin = None
+
+    def options(self):
+        self.window.set_visible(self.owner.visible)
+        self.window.set_opacity(self.owner.opacity / 100)
+        self.window.get_window().set_pass_through(self.owner.game_mode)
+
+    def draw(self, image):
+        pixels = image.tobytes()
+        if pixels == self.previous:
+            return
+        self.previous = pixels
+        pixbuf = GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(pixels), GdkPixbuf.Colorspace.RGB, True,
+                                                  8, *image.size, image.width * 4)
+        self.picture.set_from_pixbuf(pixbuf)
+
+
+class Party(webui.DesktopUI):
+    def __init__(self, settings):
+        self.app = self
+        self.token = secrets.token_urlsafe(24)
+        self.actions = queue.Queue(24)
+        self.start_results = queue.Queue()
+        self.inputs = queue.Queue(256)
+        self.stop = threading.Event()
+        self.preview_cache = {}
+        self.live = None
+        self.live_available = all(importlib.util.find_spec(name) for name in ("pygame", "live2d", "OpenGL"))
+        self.models, self.identities, self.by_key = {}, {}, {}
+        self.pets = {}
+        self.relay = self.client = self.share = None
+        self.busy = False
+        self.generation = 0
+        self.address = self.code = ""
+        self.mode = MODES[0]
+        self.nick = os.environ.get("USER", "Игрок")[:20]
+        self.status = "Выберите питомца или создайте своего в конструкторе."
+        saved_count = read_json(DATA/"count.json", 0)
+        self.count = max(0, min(2**53-1, saved_count)) if type(saved_count) is int else 0
+        self.saved = read_json(DATA/"room.json", {})
+        self.visible = True
+        self.locked = self.game_mode = False
+        self.opacity = 100
+        self.scale = 100
+        self.cursor = (0., 0.)
+        self.last_sent = None
+        self.cursor_inbox = queue.Queue(1)
+        for directory in (SOURCE/"windows/models", DATA/"Модели", DATA/"designs"):
+            if directory == DATA/"Модели":
+                directory.mkdir(parents=True, exist_ok=True)
+            for path in sorted(directory.rglob("*.model3.json")):
+                try:
+                    if read_document(path) or self.live_available:
+                        self.select_model(path)
+                except (ValueError, KeyError, TypeError, OSError):
+                    continue
+        for path in read_json(DATA/"imports.json", []):
+            try:
+                if isinstance(path, str) and (self.live_available or read_document(path)):
+                    self.select_model(Path(path))
+            except (OSError, ValueError, TypeError, KeyError):
+                continue
+        self.model = next((name for name in self.models if name.startswith("JaneDoe — конструктор")), next(iter(self.models)))
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), self.handler())
+        self.origin = f"http://127.0.0.1:{self.server.server_port}"
+        self.url = f"{self.origin}/{self.token}/"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        GLib.timeout_add(33, self.tick)
+        if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+            threading.Thread(target=self.follow_hyprland, daemon=True).start()
+        else:
+            self.status += " Глобальный курсор доступен в Hyprland."
+        if settings.input_device:
+            from desktop_input import watch
+            threading.Thread(target=watch, args=(settings.input_device, self.inputs, self.stop), daemon=True).start()
+        else:
+            self.status += " Чтобы включить глобальные нажатия, укажите устройства при запуске."
+        self.tray = None
+        try:
+            from status_notifier import Tray
+            self.tray = Tray(Path(__file__).with_name("bongoparty.png"), self.open_settings)
+        except (GLib.Error, OSError, TypeError):
+            pass
+        if not settings.no_browser:
+            self.open_settings()
+
+    def select_model(self, path):
+        key = model_key(path)
+        name = f'{path.name.removesuffix(".model3.json")} · {key[:8]}'
+        self.models[name] = path
+        self.by_key[key] = path
+        self.identities[path] = key
+        self.model = name
+
+    def open_settings(self):
+        webbrowser.open(self.url)
+
+    def state(self):
+        return dict(nick=self.nick, model=self.model, models=list(self.models), mode=self.mode,
+                    modes=MODES, address=self.address, code=self.code, status=self.status,
+                    busy=self.busy, connected=self.client is not None, count=len(self.pets),
+                    savedRoom=bool(self.saved), maxPlayers=ROOM_LIMIT, linux=True, layeredOnly=not self.live_available,
+                    visible=self.visible, opacity=self.opacity, scale=self.scale,
+                    locked=self.locked, gameMode=self.game_mode)
+
+    def dispatch(self, data):
+        action = data.get("action")
+        if action == "state":
+            return self.state()
+        if action == "hide":
+            return self.state()
+        if action == "quit":
+            GLib.idle_add(Gtk.main_quit)
+        elif action == "desktop-options":
+            self.visible = data.get("visible") is not False
+            self.locked = data.get("locked") is True
+            self.game_mode = data.get("gameMode") is True
+            self.opacity = min(100, max(10, int(data.get("opacity", 100))))
+            self.scale = min(200, max(50, int(data.get("scale", 100))))
+            for pet in self.pets.values():
+                pet["surface"].options()
+        elif action == "leave":
+            self.disconnect()
+        elif action == "invite" and self.client:
+            return {"invite": self.code if self.mode == MODES[0] else f"{self.address}   Код: {self.code}"}
+        elif not self.busy:
+            model = data.get("model")
+            if action == "pet-load":
+                return self.read_pet(self.get_model(model))
+            if action == "layers":
+                path = self.get_model(model)
+                return {"layers": []} if read_document(path) else self.read_layers(path)
+            if action == "save":
+                path = self.get_model(model)
+                if read_document(path):
+                    raise ValueError("Откройте этого питомца в Конструкторе.")
+                self.write_layers(path, data.get("layers"))
+            if action == "pick":
+                self.choose_live2d()
+            if action == "preview":
+                path = self.get_model(model)
+                if path not in self.preview_cache:
+                    document = read_document(path)
+                    if document:
+                        image = LayerState(document).render(load_images(path, document), (400, 320), 0)
+                    else:
+                        image = self.live_model(path, (400, 320)).image("idle", (0, 0))
+                    self.preview_cache[path] = png_uri(image)
+                return {"image": self.preview_cache[path]}
+            if action == "pet-save":
+                self.write_pet(data.get("name"), data.get("layers"))
+            if action in ("host", "join", "resume"):
+                request = self.saved if action == "resume" else data
+                self.start_room(action != "join", request)
+        return self.state()
+
+    def choose_live2d(self):
+        if not self.live_available:
+            raise ValueError("Установите дополнение Live2D по инструкции в README.")
+        dialog = Gtk.FileChooserDialog(title="Импорт Live2D", action=Gtk.FileChooserAction.OPEN)
+        dialog.add_buttons("Отмена", Gtk.ResponseType.CANCEL, "Импорт", Gtk.ResponseType.OK)
+        model_filter = Gtk.FileFilter()
+        model_filter.set_name("Live2D (*.model3.json)")
+        model_filter.add_pattern("*.model3.json")
+        dialog.add_filter(model_filter)
+        try:
+            if dialog.run() == Gtk.ResponseType.OK:
+                path = Path(dialog.get_filename())
+                self.select_model(path)
+                imports = read_json(DATA/"imports.json", [])
+                save_json(DATA/"imports.json", sorted({*imports, str(path)}))
+        finally:
+            dialog.destroy()
+
+    def live_model(self, path, size):
+        if not self.live_available:
+            return None
+        if self.live is None:
+            from live2d_backend import Live2D
+            self.live = Live2D()
+        return self.live.model(path, size)
+
+    def start_room(self, hosting, data):
+        mode, nick = data.get("mode"), data.get("nick", "")
+        if mode not in MODES or not isinstance(nick, str) or not nick.strip() or len(nick) > 48:
+            raise ValueError("Укажите имя и тип комнаты.")
+        self.model = data.get("model") if data.get("model") in self.models else self.model
+        path = self.models[self.model]
+        self.effects = (read_document(path) or {}).get("layers", [])
+        key = self.identities[path]
+        self.mode, self.nick = mode, nick
+        self.address, self.code = str(data.get("address", "")), str(data.get("code", ""))
+        self.busy = True
+        self.generation += 1
+        generation = self.generation
+        self.status = "Подключение…"
+        count = self.count
+        address, code = self.address, self.code
+
+        def connect():
+            relay = None
+            try:
+                if mode == MODES[0]:
+                    from internet_room import InternetClient
+                    client = InternetClient(nick, key, invite=None if hosting else code, host_credentials=data.get("credentials"), count=count)
+                elif hosting:
+                    relay = Relay(port=data.get("port", 0), code=data.get("relay_code"))
+                    client = Client("127.0.0.1", relay.port, relay.code, nick, key, count=count)
+                else:
+                    host, port = address.rsplit(":", 1)
+                    client = Client(host, int(port), code, nick, key, count=count)
+                self.start_results.put((generation, client, relay, hosting, key, path, ""))
+            except Exception as error:
+                if relay:
+                    relay.close()
+                self.start_results.put((generation, None, None, hosting, key, path, str(error)))
+        threading.Thread(target=connect, daemon=True).start()
+
+    def follow_hyprland(self):
+        from hyprland import Cursor
+        cursor = Cursor()
+        while not self.stop.wait(.05):
+            position = cursor.position()
+            if position is not None:
+                try:
+                    self.cursor_inbox.get_nowait()
+                except queue.Empty:
+                    pass
+                self.cursor_inbox.put_nowait(position)
+
+    def disconnect(self):
+        self.generation += 1
+        self.busy = False
+        for connection in (self.share, self.client, self.relay):
+            if connection:
+                connection.close()
+        self.share = self.client = self.relay = None
+        for pet in self.pets.values():
+            pet["surface"].window.destroy()
+        self.pets.clear()
+        save_json(DATA/"count.json", self.count)
+        self.status = "Вне комнаты."
+
+    def tick(self):
+        for _ in range(24):
+            try:
+                message, reply = self.actions.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                reply.put_nowait(self.dispatch(message))
+            except (ValueError, OSError, TypeError, KeyError) as error:
+                reply.put_nowait({"error": str(error)})
+        while not self.start_results.empty():
+            generation, client, relay, hosting, key, path, error = self.start_results.get_nowait()
+            if generation != self.generation:
+                for connection in (client, relay):
+                    if connection:
+                        connection.close()
+                continue
+            if error:
+                self.busy = False
+                self.status = error
+                continue
+            self.client, self.relay = client, relay
+            self.last_sent = None
+            self.share = ModelShare(client, key, path, DATA/"received")
+            self.code = relay.code if relay else getattr(client, "invite", self.code)
+            if relay:
+                self.address = lan_address(relay.port)
+            self.status = "Комната открыта."
+            if hosting:
+                self.saved = dict(mode=self.mode, nick=self.nick, model=self.model)
+                if relay:
+                    self.saved.update(port=relay.port, relay_code=relay.code)
+                else:
+                    self.saved["credentials"] = client.host_credentials
+                save_json(DATA/"room.json", self.saved)
+        now = time.monotonic()
+        try:
+            self.cursor = self.cursor_inbox.get_nowait()
+        except queue.Empty:
+            pass
+        for _ in range(64):
+            try:
+                kind, code, pose = self.inputs.get_nowait()
+            except queue.Empty:
+                break
+            if kind == "notice":
+                self.status = code
+            elif self.client:
+                effects = sum(1 << i for i, layer in enumerate(self.effects) if matching(layer, kind, code))
+                self.client.tap(pose, effects)
+                self.count = min(2**53-1, self.count + 1)
+                self.dirty = True
+        if self.client:
+            if self.cursor != self.last_sent:
+                self.client.move(*self.cursor)
+                self.last_sent = self.cursor
+            while not self.client.events.empty():
+                kind, players = self.client.events.get_nowait()
+                if kind == "error":
+                    self.disconnect()
+                    self.status = str(players)
+                    break
+                if kind == "state":
+                    self.update_pets(players, now)
+        if self.share:
+            while not self.share.events.empty():
+                kind, (key, value) = self.share.events.get_nowait()
+                if kind == "ready":
+                    self.by_key[key] = value
+        for pet in self.pets.values():
+            self.draw_pet(pet, now)
+        if getattr(self, "dirty", False) and now >= getattr(self, "save_at", 0):
+            save_json(DATA/"count.json", self.count)
+            self.dirty = False
+            self.save_at = now + 1
+        return GLib.SOURCE_CONTINUE
+
+    def update_pets(self, players, now):
+        for uid in self.pets.keys() - {player["id"] for player in players}:
+            self.pets.pop(uid)["surface"].window.destroy()
+        for player in players:
+            uid = player["id"]
+            if uid not in self.pets:
+                slot = next(i for i in range(ROOM_LIMIT) if i not in {p["slot"] for p in self.pets.values()})
+                self.pets[uid] = dict(slot=slot, surface=Surface(self, slot), path=None)
+            pet = self.pets[uid]
+            if pet.get("count") != player["count"]:
+                if "count" in pet:
+                    pet["press_until"] = now + .16
+                mask = player.get("effects", 0)
+                if pet.get("anim") and type(mask) is int and 0 <= mask < 2**32:
+                    pet["anim"].activate(mask, now)
+            if pet.get("player", {}).get("cursor") != player.get("cursor"):
+                pet["move_until"] = now + .3
+            pet.update(player=player, count=player["count"])
+            if player["model"] not in self.by_key:
+                self.share.want(uid, player["model"])
+
+    def draw_pet(self, pet, now):
+        if not self.visible:
+            return
+        player = pet["player"]
+        path = self.by_key.get(player["model"])
+        size = tuple(round(n * self.scale / 100) for n in SIZE)
+        if path != pet["path"]:
+            pet["path"] = path
+            pet["live"] = None
+            try:
+                document = read_document(path)
+                pet["anim"] = LayerState(document, now) if document else None
+                pet["images"] = load_images(path, document) if document else None
+                if path and not document:
+                    pet["live"] = self.live_model(path, size)
+            except (OSError, ValueError, TypeError, RuntimeError) as error:
+                pet["anim"] = None
+                self.status = f"Не удалось отобразить модель: {error}"
+        surface = pet["surface"]
+        surface.label.set_text(f'{player["nick"]}  ·  {player["count"]}')
+        cursor = player.get("cursor", self.cursor)
+        if pet.get("anim"):
+            surface.draw(pet["anim"].render(pet["images"], size, now, cursor))
+        elif pet.get("live"):
+            live = pet["live"]
+            if live.size != size:
+                live.resize(path, size)
+            surface.draw(live.image(player["pose"], cursor, now < pet.get("press_until", 0),
+                                    now < pet.get("move_until", 0)))
+        else:
+            surface.draw(Image.new("RGBA", size))
+
+    def close(self):
+        self.stop.set()
+        self.disconnect()
+        self.server.shutdown()
+        self.server.server_close()
+        if self.tray:
+            self.tray.close()
+        if self.live:
+            self.live.close()
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--input-device", action="append", default=[], metavar="/dev/input/eventN")
+    options = parser.parse_args()
+    if not GtkLayerShell.is_supported():
+        parser.exit(1, "BongoParty требует Wayland с layer-shell (Hyprland, Sway).\n")
+    css = Gtk.CssProvider()
+    css.load_from_data(b"window { background-color: transparent; } .pet-badge { background: #fcf5e6; border-radius: 14px; color: #82583e; padding: 5px 12px; font-weight: bold; }")
+    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    party = Party(options)
+    print(party.url, flush=True)
+    try:
+        Gtk.main()
+    finally:
+        party.close()
+
+
+if __name__ == "__main__":
+    main()

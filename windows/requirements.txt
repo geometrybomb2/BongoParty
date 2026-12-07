@@ -1,0 +1,7 @@
+pyinstaller
+pygame
+PyOpenGL
+Pillow
+paho-mqtt>=2,<3
+cryptography
+live2d-py==1.1.1

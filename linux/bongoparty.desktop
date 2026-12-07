@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=BongoParty
+Comment=Animated desktop pets for Wayland
+Exec=bongoparty
+Icon=bongoparty
+Categories=Game;Utility;
+Terminal=false

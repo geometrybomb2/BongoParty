@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+export GDK_BACKEND=wayland
+unset LD_LIBRARY_PATH
+PYTHON=${BONGOPARTY_PYTHON:-/usr/bin/python3}
+if ! "$PYTHON" -c 'import gi, PIL, cryptography, paho.mqtt.client; gi.require_version("GtkLayerShell", "0.1"); from gi.repository import GtkLayerShell' 2>/dev/null; then
+    printf '%s\n' 'Install GTK3, gtk-layer-shell, PyGObject, Pillow, cryptography and paho-mqtt. See README.' >&2
+    exit 1
+fi
+exec "$PYTHON" "$HERE/usr/share/bongoparty/linux/bongoparty.py" "$@"

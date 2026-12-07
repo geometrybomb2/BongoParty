@@ -1,0 +1,160 @@
+"""Data and rendering primitives for the independent layered pet editor."""
+import math
+from PIL import Image
+from layers import LAYER_FILE, image_path
+
+MAX_LAYERS = 32
+TRIGGERS = {'always', 'blink', 'cursor', 'key', 'mouse'}
+MODES = {'show', 'replace', 'move'}
+
+
+def number(value, lower, upper, name):
+    if type(value) not in (int, float) or not math.isfinite(value) or not lower <= value <= upper:
+        raise ValueError(f'Некорректное значение: {name}')
+    return float(value)
+
+
+def validate(document):
+    if not isinstance(document, dict) or type(document.get('version')) is not int or document.get('version') != 1:
+        raise ValueError('Неизвестный формат модели')
+    layers = document.get('layers')
+    if not isinstance(layers, list) or not 1 <= len(layers) <= MAX_LAYERS:
+        raise ValueError('Добавьте от 1 до 32 слоёв')
+    result = []
+    for layer in layers:
+        if not isinstance(layer, dict):
+            raise ValueError('Некорректный слой')
+        name = layer.get('name', '')
+        trigger = layer.get('trigger', 'always')
+        mode = layer.get('mode', 'show')
+        if not isinstance(name, str) or not 1 <= len(name.strip()) <= 80 or not isinstance(trigger, str) or not isinstance(mode, str) or trigger not in TRIGGERS or mode not in MODES:
+            raise ValueError('Проверьте название и действие слоя')
+        def path(key, required=False):
+            value = layer.get(key)
+            if value is None and not required:
+                return None
+            if not isinstance(value, str) or not LAYER_FILE.fullmatch(value):
+                raise ValueError('Некорректная картинка слоя')
+            return value
+        image = path('image', True)
+        alternate = path('alternate')
+        if mode == 'replace' and alternate is None:
+            raise ValueError('Для замены нужен второй кадр')
+        code = layer.get('code', 'any')
+        if not isinstance(code, str) or len(code) > 24 or not code:
+            raise ValueError('Некорректная кнопка')
+        result.append(dict(name=name.strip(), image=image, alternate=alternate, trigger=trigger,
+            mode=mode, code=code, x=number(layer.get('x', .5), 0, 1, 'x'),
+            y=number(layer.get('y', .5), 0, 1, 'y'),
+            scale=number(layer.get('scale', .35), .05, 2, 'масштаб'),
+            dx=number(layer.get('dx', 0), -1, 1, 'траектория X'),
+            dy=number(layer.get('dy', 0), -1, 1, 'траектория Y'),
+            bend=number(layer.get('bend', 0), -1, 1, 'изгиб'),
+            sensitivity=number(layer.get('sensitivity', 1), 0, 3, 'чувствительность'),
+            duration=number(layer.get('duration', .2), .03, 5, 'длительность')))
+    return {'version': 1, 'layers': result}
+
+
+def matching(layer, kind, code):
+    return layer['trigger'] == kind and (layer['code'] == 'any' or layer['code'] == code)
+
+
+def draw_layer(canvas, image, layer, cursor=(0, 0), progress=0, active=False, cache=None, key=None):
+    width, height = canvas.size
+    if layer['mode'] == 'show' and layer['trigger'] not in ('always', 'cursor') and not active:
+        return
+    target_width = max(1, round(width * layer['scale']))
+    target_height = max(1, round(target_width * image.height / image.width))
+    if target_height > height * 8:
+        target_width = max(1, round(target_width * height * 8 / target_height))
+        target_height = height * 8
+    dimensions = target_width, target_height
+    cache_key = key, dimensions
+    picture = cache.get(cache_key) if cache is not None else None
+    if picture is None:
+        picture = image.resize(dimensions, Image.Resampling.LANCZOS)
+        if cache is not None:
+            cache[cache_key] = picture
+    x, y = layer['x'], layer['y']
+    if layer['trigger'] == 'cursor':
+        x += layer['dx'] * max(-1, min(1, cursor[0] * layer['sensitivity']))
+        y += layer['dy'] * max(-1, min(1, cursor[1] * layer['sensitivity']))
+        y += layer['bend'] * min(1, abs(cursor[0] * layer['sensitivity'])) ** 2
+    elif layer['mode'] == 'move':
+        x += layer['dx'] * progress
+        y += layer['dy'] * progress + layer['bend'] * 4 * progress * (1 - progress)
+    canvas.alpha_composite(picture, (round(width*x-target_width/2), round(height*y-target_height/2)))
+
+
+def load_images(model_path, document):
+    images = {}
+    for layer in validate(document)['layers']:
+        for name in (layer['image'], layer['alternate']):
+            if name and name not in images:
+                with Image.open(image_path(model_path, name), formats=('PNG',)) as image:
+                    if max(image.size) > 1024:
+                        raise ValueError('Изображение слоя слишком большое')
+                    images[name] = image.convert('RGBA')
+    return images
+
+
+class LayerState:
+    """Transient animation state; callers provide explicit, non-text event codes."""
+    def __init__(self, document, now=0.0, random_delay=None):
+        import random
+        self.document = validate(document)
+        self.until = [0.0] * len(self.document['layers'])
+        self.started = [0.0] * len(self.document['layers'])
+        self.random_delay = random_delay or (lambda: random.uniform(2.5, 6.0))
+        self.next_blink = now + self.random_delay()
+        self.blink_end = 0.0
+        self.scaled_images = {}
+
+    def event(self, kind, code, now):
+        if kind not in ('key', 'mouse') or not isinstance(code, str):
+            return
+        for index, layer in enumerate(self.document['layers']):
+            if matching(layer, kind, code):
+                self.started[index] = now
+                self.until[index] = now + layer['duration']
+
+    def activate(self, mask, now):
+        for index, layer in enumerate(self.document['layers']):
+            if mask & (1 << index) and layer['trigger'] in ('key', 'mouse'):
+                self.started[index] = now
+                self.until[index] = now + layer['duration']
+
+    def update_blink(self, now):
+        if now >= self.next_blink:
+            self.blink_end = now + .15
+            self.next_blink = self.blink_end + max(.1, self.random_delay())
+
+    def render(self, images, size, now, cursor=(0, 0)):
+        self.update_blink(now)
+        canvas = Image.new('RGBA', size)
+        for index, layer in enumerate(self.document['layers']):
+            active = (now < self.blink_end if layer['trigger'] == 'blink'
+                      else now < self.until[index])
+            progress = 0.0
+            if active and layer['mode'] == 'move':
+                elapsed = (now - self.started[index]) / layer['duration']
+                progress = max(0.0, 1.0 - abs(2.0 * elapsed - 1.0))
+            name = layer['alternate'] if active and layer['mode'] == 'replace' else layer['image']
+            draw_layer(canvas, images[name], layer, cursor, progress, active, self.scaled_images, name)
+        return canvas
+
+
+def read_document(model):
+    import json
+    from pathlib import Path
+    if not model or not str(model).endswith(".model3.json"):
+        return None
+    path = Path(model).parent / "pet-layer-model.json"
+    try:
+        with path.open("rb") as stream:
+            data = stream.read(65537)
+    except FileNotFoundError:
+        return None
+    if len(data) > 65536:
+        raise ValueError("Слишком большой файл модели")
+    return validate(json.loads(data))

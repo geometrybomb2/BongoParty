@@ -1,0 +1,293 @@
+"""LAN/VPN room for avatar actions and model transfers."""
+import hmac
+import json
+import queue
+import secrets
+import socket
+import threading
+import uuid
+
+
+def _send(sock, data):
+    sock.sendall(json.dumps(data, ensure_ascii=True).encode() + b'\n')
+
+
+ASSET_LIMIT = 70 * 1024
+ROOM_LIMIT = 6
+
+
+def _read(reader):
+    raw = reader.readline(ASSET_LIMIT + 1)
+    if not raw or len(raw) > ASSET_LIMIT or not raw.endswith(b'\n'):
+        raise ConnectionError("Соединение закрыто")
+    obj = json.loads(raw)
+    if not isinstance(obj, dict):
+        raise ValueError("Неверный формат сообщения")
+    return obj
+
+
+def _close(sock):
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+    sock.close()
+
+
+def _label(value, limit):
+    if not isinstance(value, str) or not value.strip() or len(value) > limit or not value.isprintable():
+        raise ValueError("Неверное имя участника или модели")
+    return value.strip()
+
+
+POSES = ("left", "right", "mouse2")
+
+
+def _cursor(value):
+    if (not isinstance(value, (list, tuple)) or len(value) != 2 or
+            any(type(n) not in (int, float) or not -1 <= n <= 1 for n in value)):
+        raise ValueError("Неверное положение мыши")
+    return [round(float(n), 3) for n in value]
+
+
+def _offer(mailbox, value):
+    try:
+        mailbox.get_nowait()
+    except queue.Empty:
+        pass
+    mailbox.put_nowait(value)
+
+
+class Relay:
+    def __init__(self, port=0, code=None):
+        if code is not None and (not isinstance(code, str) or len(code) != 8
+                                 or any(c not in "0123456789ABCDEFabcdef" for c in code)):
+            raise ValueError("Неверный сохранённый код комнаты")
+        self.code = code.upper() if code else secrets.token_hex(4).upper()
+        self._lock = threading.RLock()
+        self._peers = {}
+        self._connections = set()
+        self._closed = False
+        self._server = socket.socket()
+        try:
+            self._server.bind(('', port))
+            self._server.listen(ROOM_LIMIT + 6)
+        except OSError:
+            self._server.close()
+            raise
+        self.port = self._server.getsockname()[1]
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self):
+        while True:
+            try:
+                sock, _ = self._server.accept()
+            except OSError:
+                return
+            with self._lock:
+                if self._closed or len(self._connections) >= ROOM_LIMIT + 6:
+                    sock.close()
+                    continue
+                self._connections.add(sock)
+            threading.Thread(target=self._serve, args=(sock,), daemon=True).start()
+
+    def _broadcast(self):
+        # A newer snapshot subsumes older ones, including their counters.
+        state = {'state': [user.copy() for user, _, _, _ in self._peers.values()]}
+        for _, mailbox, _, _ in self._peers.values():
+            _offer(mailbox, state)
+
+    @staticmethod
+    def _write_states(sock, mailbox, assets):
+        try:
+            while True:
+                try:
+                    state = mailbox.get(timeout=.025)
+                    if state is None:
+                        return
+                    _send(sock, state)
+                except queue.Empty:
+                    pass
+                try:
+                    asset = assets.get_nowait()
+                except queue.Empty:
+                    continue
+                _send(sock, asset)
+        except OSError:
+            _close(sock)
+
+    def _serve(self, sock):
+        uid = uuid.uuid4().hex
+        try:
+            sock.settimeout(6)
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            with sock.makefile('rb') as reader:
+                hello = _read(reader)
+                if not hmac.compare_digest(str(hello.get('code', '')).upper().encode(), self.code.encode()):
+                    raise ValueError("Неверный код комнаты")
+                count = hello.get('count', 0)
+                if type(count) is not int or not 0 <= count < 2**53:
+                    raise ValueError('Неверный счётчик')
+                user = dict(id=uid, nick=_label(hello.get('nick'), 48),
+                            model=_label(hello.get('model'), 256), count=count, pose='idle', cursor=[0.0, 0.0])
+                with self._lock:
+                    if self._closed or len(self._peers) >= ROOM_LIMIT:
+                        raise ValueError("В комнате нет свободных мест")
+                    _send(sock, {'id': uid})
+                    mailbox = queue.Queue(maxsize=1)
+                    assets = queue.Queue(maxsize=32)
+                    self._peers[uid] = (user, mailbox, assets, sock)
+                    threading.Thread(target=self._write_states, args=(sock, mailbox, assets), daemon=True).start()
+                    self._broadcast()
+                sock.settimeout(None)
+                while True:
+                    msg = _read(reader)
+                    with self._lock:
+                        if isinstance(msg.get("asset"), dict):
+                            peer = self._peers.get(str(msg.get("to", "")))
+                            if peer and peer[0]["id"] != uid:
+                                try:
+                                    peer[2].put_nowait(dict(asset=msg["asset"], source=uid))
+                                except queue.Full:
+                                    pass
+                            continue
+                        if "move" in msg:
+                            user["cursor"] = _cursor(msg["move"])
+                        elif msg.get("tap") in POSES:
+                            user["count"] += 1
+                            user["pose"] = msg["tap"]
+                            mask = msg.get("effects", 0)
+                            user["effects"] = mask if type(mask) is int and 0 <= mask < 2**32 else 0
+                        else:
+                            raise ValueError("Неизвестное движение")
+                        self._broadcast()
+        except (ValueError, OSError, RecursionError) as exc:
+            with self._lock:
+                if uid not in self._peers:
+                    try:
+                        _send(sock, {'error': str(exc)})
+                    except OSError:
+                        pass
+        finally:
+            _close(sock)
+            with self._lock:
+                self._connections.discard(sock)
+                peer = self._peers.pop(uid, None)
+                if peer:
+                    mailbox = peer[1]
+                    try:
+                        mailbox.get_nowait()
+                    except queue.Empty:
+                        pass
+                    mailbox.put_nowait(None)
+                    if not self._closed:
+                        self._broadcast()
+
+    def close(self):
+        self._closed = True
+        _close(self._server)
+        # Release pending writes before acquiring the state lock.
+        for sock in self._connections.copy():
+            _close(sock)
+
+
+class Client:
+    def __init__(self, host, port, code, nick, model, count=0):
+        self.events = queue.Queue(maxsize=1)
+        self._event_lock = threading.Lock()
+        self.assets = queue.Queue(maxsize=32)
+        self._closed = False
+        self._outgoing = queue.Queue(maxsize=1024)
+        self._sock = socket.create_connection((host, port), timeout=5)
+        self._reader = self._sock.makefile('rb')
+        try:
+            self._sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            _send(self._sock, dict(code=code, nick=nick, model=model, count=count))
+            hello = _read(self._reader)
+            if 'id' not in hello:
+                raise ValueError(hello.get('error', 'Сервер отклонил подключение'))
+            self.id = hello['id']
+            self._sock.settimeout(None)
+        except Exception:
+            self._reader.close()
+            self._sock.close()
+            raise
+        threading.Thread(target=self._receive, daemon=True).start()
+        threading.Thread(target=self._write_taps, daemon=True).start()
+
+    def _receive(self):
+        try:
+            with self._reader as reader:
+                while True:
+                    msg = _read(reader)
+                    if isinstance(msg.get("asset"), dict) and isinstance(msg.get("source"), str):
+                        try:
+                            self.assets.put_nowait((msg["source"], msg["asset"]))
+                        except queue.Full:
+                            pass
+                        continue
+                    state = msg.get('state')
+                    if not isinstance(state, list) or len(state) > ROOM_LIMIT:
+                        raise ValueError("Неверное состояние комнаты")
+                    for player in state:
+                        if not isinstance(player, dict) or type(player.get('count')) is not int or player['count'] < 0:
+                            raise ValueError("Неверный счётчик")
+                        for key, limit in [('id', 48), ('nick', 48), ('model', 256)]:
+                            _label(player.get(key), limit)
+                        if 'cursor' in player:
+                            player['cursor'] = _cursor(player['cursor'])
+                        if player.get('pose') not in ('idle', *POSES):
+                            raise ValueError("Неизвестное движение")
+                    with self._event_lock:
+                        if not self._closed:
+                            _offer(self.events, ('state', state))
+        except (OSError, ValueError, RecursionError) as exc:
+            with self._event_lock:
+                if not self._closed:
+                    _offer(self.events, ('error', str(exc)))
+        finally:
+            self.close()
+
+    def tap(self, pose, effects=0):
+        if pose not in POSES:
+            raise ValueError("Неизвестное движение")
+        if not self._closed:
+            try:
+                self._outgoing.put_nowait({'tap': pose, 'effects': effects})
+            except queue.Full:
+                with self._event_lock:
+                    _offer(self.events, ('error', 'Сервер не успевает принимать нажатия'))
+                    self.close()
+
+    def move(self, x, y):
+        if not self._closed:
+            try:
+                self._outgoing.put_nowait({"move": _cursor((x, y))})
+            except queue.Full:
+                pass
+
+    def send_asset(self, target, frame):
+        if not self._closed:
+            try:
+                self._outgoing.put_nowait(dict(to=target, asset=frame))
+            except queue.Full:
+                pass
+
+    def _write_taps(self):
+        try:
+            while not self._closed:
+                message = self._outgoing.get()
+                if message is None:
+                    break
+                _send(self._sock, message)
+        except OSError:
+            # The receive thread reports loss of the same socket.
+            _close(self._sock)
+
+    def close(self):
+        self._closed = True
+        _close(self._sock)
+        try:
+            self._outgoing.put_nowait(None)
+        except queue.Full:
+            pass

@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BongoParty</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="main.js"></script>
+  <script defer src="constructor.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <strong class="brand"><span class="mark">♪</span> BongoParty</strong>
+    <button class="quiet" id="close" type="button">Свернуть в трей</button>
+  </header>
+  <main>
+    <div class="intro">
+      <h1>Питомцы на рабочем столе</h1>
+      <p>Позовите друга или настройте, как будет выглядеть ваш питомец.</p>
+    </div>
+    <nav class="tabs" aria-label="Разделы">
+      <button id="room-tab" type="button" aria-controls="room" aria-selected="true">Комната</button>
+      <button id="editor-tab" type="button" aria-controls="editor" aria-selected="false">Редактор</button>
+    </nav>
+    <section id="room" class="panel room">
+      <div>
+        <h2>Комната</h2>
+        <p class="status" id="status" aria-live="polite">Загрузка…</p>
+        <div class="fields">
+          <label>Имя<input id="nick" maxlength="48" autocomplete="off"></label>
+          <label>Подключение<select id="mode"></select></label>
+          <label class="wide">Питомец<select id="model"></select></label>
+          <label id="address-row" hidden>Адрес и порт<input id="address" maxlength="200" autocomplete="off"></label>
+          <label id="invite-row" class="wide"><span id="invite-label">Приглашение</span><input id="code" maxlength="512" placeholder="Вставьте приглашение друга" autocomplete="off" spellcheck="false"></label>
+        </div>
+        <div class="fields" id="linux-desktop" hidden>
+          <label><span>Показывать питомцев</span><input id="linux-visible" type="checkbox" checked></label>
+          <label><span>Игровой режим</span><input id="linux-game" type="checkbox"></label>
+          <label><span>Запретить перетаскивание</span><input id="linux-locked" type="checkbox"></label>
+          <label>Непрозрачность<input id="linux-opacity" type="range" min="10" max="100" value="100"></label>
+          <label>Размер<input id="linux-scale" type="range" min="50" max="200" value="100"></label>
+          <button id="linux-quit" type="button">Завершить BongoParty</button>
+        </div>
+        <div class="buttons">
+          <button type="button" class="primary" id="host">Создать комнату</button>
+          <button type="button" id="resume" hidden>Открыть сохранённую</button>
+          <button type="button" id="join">Войти</button>
+          <button type="button" id="invite" hidden>Копировать приглашение</button>
+          <button type="button" id="leave" hidden>Выйти</button>
+        </div>
+      </div>
+      <aside class="room-aside">
+        <div id="room-pet" class="canvas room-canvas"><img class="pet" alt=""></div>
+        <div class="room-cap"><span id="connection"><i></i><span>Вне комнаты</span></span><button type="button" class="quiet" id="pick">Импорт Live2D…</button></div>
+      </aside>
+    </section>
+    <section id="editor" class="panel editor" hidden>
+      <div class="wide constructor-bar"><button id="constructor-open" type="button">Конструктор питомца</button></div>
+      <section id="constructor" class="wide" hidden>
+        <div class="constructor-grid">
+          <div class="constructor-stage">
+            <label>Имя питомца<input id="pet-name" maxlength="60" placeholder="Например, Морошка"></label>
+            <div class="canvas" id="pet-stage" tabindex="0" aria-label="Предпросмотр питомца"></div>
+            <p class="status">Наведи курсор на холст, нажми клавишу или кликни для проверки.</p>
+            <div class="buttons">
+              <button id="pet-blink" type="button">Проверить моргание</button>
+              <button id="pet-save" type="button" class="primary">Сохранить в модели</button>
+            </div>
+            <p class="status" id="pet-status" role="status"></p>
+          </div>
+          <div>
+            <div class="buttons constructor-actions">
+              <button id="pet-new" type="button">С нуля</button>
+              <button id="pet-load" type="button">Загрузить выбранного</button>
+              <button id="pet-jane" type="button">Пример Джейн</button>
+            </div>
+            <div class="buttons">
+              <select id="pet-kind" aria-label="Тип слоя">
+                <option value="body">Тело</option><option value="eyes">Глаза</option>
+                <option value="mouse">Рука с мышью</option><option value="keyboard">Рука с клавиатурой</option>
+                <option value="extra">Дополнительный слой</option>
+              </select>
+              <button id="pet-add" type="button">Добавить слой</button>
+            </div>
+            <div id="pet-layers"></div>
+          </div>
+        </div>
+      </section>
+      <div class="preview legacy-editor">
+        <div class="editor-head"><h2>Питомец</h2><select id="editor-model" aria-label="Модель питомца"></select></div>
+        <div id="canvas" class="canvas" tabindex="0" aria-label="Предпросмотр. Нажмите клавишу или двигайте мышью, чтобы проверить слои."><img class="pet" alt=""></div>
+        <label class="preview-mode">Проверить появление<select id="preview-mode"><option value="live">Реакция на ввод</option><option value="always">Покой</option><option value="move">Движение мыши</option><option value="press">Нажатие</option></select></label>
+      </div>
+      <div class="inspector legacy-editor">
+        <div class="editor-head"><h2>Слои</h2><label class="button" id="add-label">Добавить картинку<input id="add" type="file" accept="image/png,image/jpeg,image/webp" multiple></label></div>
+        <p id="empty">Добавьте изображение перед питомцем или за ним.</p>
+        <div id="layers"></div>
+        <button type="button" class="primary" id="save">Сохранить оформление</button>
+        <p id="save-status" class="status" aria-live="polite"></p>
+      </div>
+      <template id="layer-template">
+        <article class="layer">
+          <div class="layer-top"><img alt=""><strong></strong><button class="quiet remove" type="button">Удалить</button></div>
+          <div class="fields">
+            <label>Расположение<select data-key="side"><option value="back">За питомцем</option><option value="front">Перед питомцем</option></select></label>
+            <label>Показывать<select data-key="trigger"><option value="always">Всегда</option><option value="move">При движении мыши</option><option value="press">При нажатии</option></select></label>
+            <label>По горизонтали<input data-key="x" type="range" min="0" max="1" step=".01"></label>
+            <label>По вертикали<input data-key="y" type="range" min="0" max="1" step=".01"></label>
+            <label class="wide">Размер<input data-key="scale" type="range" min=".05" max="2" step=".01"></label>
+          </div>
+        </article>
+      </template>
+    </section>
+  </main>
+</body>
+</html>

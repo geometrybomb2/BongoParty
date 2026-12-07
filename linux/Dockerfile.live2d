@@ -1,0 +1,3 @@
+FROM bongoparty-wayland
+RUN apt-get update && apt-get install -y --no-install-recommends libegl1 libgl1 libgl1-mesa-dri python3-opengl python3-pygame && rm -rf /var/lib/apt/lists/*
+RUN python3 -m venv --system-site-packages /opt/live2d && /opt/live2d/bin/pip install --no-deps live2d-py==1.1.1

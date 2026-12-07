@@ -1,0 +1,6 @@
+Standard model source: ayangweb/BongoCat v2.4.1, resources/models/standard
+https://github.com/ayangweb/BongoCat/tree/v2.4.1/resources/models/standard
+The original model files are unchanged. Repository license: BongoCat-LICENSE.txt.
+Live2D model rendering uses live2d-py by Arkueid, with Live2D Cubism SDK.
+https://github.com/Arkueid/live2d-py
+https://www.live2d.com/en/sdk/license/
