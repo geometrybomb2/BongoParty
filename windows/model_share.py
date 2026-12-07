@@ -21,6 +21,8 @@ MAX_PACKAGE = 64 * 1024 * 1024
 MAX_FILES = 128
 MAX_PIXELS = 32 * 1024 * 1024
 CHUNK = 48 * 1024
+REQUEST_ATTEMPTS = 10
+RETRY_DELAYS = (2.0, 5.0, 12.0)
 KEY = re.compile(r"[0-9a-f]{64}")
 MANIFEST = "bongoparty.layers.json"
 INVALID_WINDOWS_NAMES = {"CON", "PRN", "AUX", "NUL", *[f"COM{i}" for i in range(10)],
@@ -280,14 +282,21 @@ class ModelShare:
             except (OSError, ValueError, TypeError, KeyError):
                 pass
             self.download = dict(peer=peer, key=key, transfer=secrets.token_hex(8),
-                                 data=bytearray(), due=0., tries=0, total=None)
+                                 data=bytearray(), due=0., tries=0, recovery=0, total=None)
         download = self.download
         now = time.monotonic()
         if now < download["due"]:
             return
-        if download["tries"] == 10:
-            self.events.put(("error", (download["key"], "Друг не ответил на запрос модели.")))
-            self.download = None
+        if download["tries"] >= REQUEST_ATTEMPTS:
+            recovery = download["recovery"]
+            if recovery < len(RETRY_DELAYS):
+                download["recovery"] = recovery + 1
+                download["tries"] = 0
+                download["due"] = now + RETRY_DELAYS[recovery]
+                self.events.put(("retry", (download["key"], "Связь прервалась. Продолжаем загрузку модели друга…")))
+            else:
+                self.events.put(("error", (download["key"], "Друг не ответил на запрос модели. Переподключитесь к комнате.")))
+                self.download = None
             return
         self.client.send_asset(download["peer"], dict(op="get", key=download["key"], t=download["transfer"],
                                                       i=len(download["data"]) // CHUNK))
@@ -325,6 +334,7 @@ class ModelShare:
         download["total"] = total
         download["due"] = time.monotonic() + .09
         download["tries"] = 0
+        download["recovery"] = 0
         if len(download["data"]) == total:
             path = _unpack(download["data"], self.cache, key)
             self.events.put(("ready", (key, path)))

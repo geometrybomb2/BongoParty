@@ -775,6 +775,8 @@ class App:
                 if kind == "ready":
                     self.model_ids[key] = value
                     self.display(self.members)
+                elif kind == "retry":
+                    self.status.set(value)
                 elif kind == "error":
                     self.asset_errors.add(key)
                     self.status.set(f"Модель друга: {value}")

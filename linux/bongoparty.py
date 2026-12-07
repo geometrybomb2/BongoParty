@@ -434,6 +434,9 @@ class Party(webui.DesktopUI):
                 kind, (key, value) = self.share.events.get_nowait()
                 if kind == "ready":
                     self.by_key[key] = value
+                    self.status = "Модель друга загружена."
+                elif kind in ("retry", "error"):
+                    self.status = str(value)
         for pet in self.pets.values():
             self.draw_pet(pet, now)
         if getattr(self, "dirty", False) and now >= getattr(self, "save_at", 0):
