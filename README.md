@@ -36,7 +36,7 @@ ls -l /dev/input/by-id/
 **Live2D и стандартный кот.** Для них нужен дополнительный модуль. Если доступен Mesa/EGL, создай окружение с системным PyGObject:
 
 ```bash
-sudo pacman -S --needed mesa libegl
+sudo pacman -S --needed mesa libglvnd python-pip
 python -m venv --system-site-packages ~/.local/share/BongoParty/live2d
 ~/.local/share/BongoParty/live2d/bin/python -m pip install live2d-py==1.1.1 pygame PyOpenGL
 BONGOPARTY_PYTHON="$HOME/.local/share/BongoParty/live2d/bin/python" ./BongoParty-Wayland-x86_64.AppImage
