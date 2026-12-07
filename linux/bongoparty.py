@@ -11,7 +11,6 @@ import subprocess
 import sys
 import threading
 import time
-import webbrowser
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
@@ -199,6 +198,7 @@ class Party(webui.DesktopUI):
             threading.Thread(target=watch, args=(settings.input_device, self.inputs, self.stop), daemon=True).start()
         else:
             self.status += " Чтобы включить глобальные нажатия, укажите устройства при запуске."
+        self.settings_window = None
         self.tray = None
         try:
             from status_notifier import Tray
@@ -217,7 +217,27 @@ class Party(webui.DesktopUI):
         self.model = name
 
     def open_settings(self):
-        webbrowser.open(self.url)
+        if self.settings_window is None:
+            gi.require_version("WebKit2", "4.1")
+            from gi.repository import WebKit2
+
+            window = Gtk.Window(title="BongoParty")
+            window.set_default_size(1120, 780)
+            window.connect("delete-event", self.hide_settings)
+            view = WebKit2.WebView.new_with_context(WebKit2.WebContext.new_ephemeral())
+            window.add(view)
+            view.load_uri(self.url)
+            self.settings_window = window
+            window.show_all()
+        self.settings_window.present()
+
+    def hide_settings(self, window, _event):
+        if (self.tray and self.tray.available) or (self.pets and self.visible and not self.game_mode):
+            self.settings_window = None
+            window.destroy()
+        else:
+            window.iconify()
+        return True
 
     def state(self):
         return dict(nick=self.nick, model=self.model, models=list(self.models), mode=self.mode,
@@ -500,6 +520,9 @@ class Party(webui.DesktopUI):
 
     def close(self):
         self.stop.set()
+        if self.settings_window is not None:
+            self.settings_window.destroy()
+            self.settings_window = None
         self.disconnect()
         self.server.shutdown()
         self.server.server_close()
@@ -510,12 +533,24 @@ class Party(webui.DesktopUI):
 
 
 def main():
+    GLib.set_prgname("bongoparty")
     parser = argparse.ArgumentParser()
-    parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--no-window", "--no-browser", dest="no_browser", action="store_true")
     parser.add_argument("--input-device", action="append", default=[], metavar="/dev/input/eventN")
     options = parser.parse_args()
     if not GtkLayerShell.is_supported():
         parser.exit(1, "BongoParty требует Wayland с layer-shell (Hyprland, Sway).\n")
+    try:
+        gi.require_version("WebKit2", "4.1")
+    except ValueError:
+        message = ("Для окна BongoParty нужен WebKitGTK 4.1. Установите webkit2gtk-4.1 "
+                   "на Arch Linux или gir1.2-webkit2-4.1 на Debian и Ubuntu.")
+        if not options.no_browser:
+            dialog = Gtk.MessageDialog(message_type=Gtk.MessageType.ERROR,
+                                       buttons=Gtk.ButtonsType.CLOSE, text=message)
+            dialog.run()
+            dialog.destroy()
+        parser.exit(1, message + "\n")
     css = Gtk.CssProvider()
     css.load_from_data(b"window { background-color: transparent; } .pet-badge { background: #fcf5e6; border-radius: 14px; color: #82583e; padding: 5px 12px; font-weight: bold; }")
     Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)

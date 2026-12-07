@@ -15,12 +15,12 @@
 Скачай `BongoParty-Wayland-x86_64.AppImage`. AppImage содержит программу и модели, системные библиотеки устанавливаются через пакетный менеджер:
 
 ```bash
-sudo pacman -S --needed gtk3 gtk-layer-shell python-gobject python-pillow python-cryptography python-paho-mqtt python-evdev xdg-utils
+sudo pacman -S --needed gtk3 gtk-layer-shell webkit2gtk-4.1 python-gobject python-pillow python-cryptography python-paho-mqtt python-evdev
 chmod +x BongoParty-Wayland-x86_64.AppImage
 ./BongoParty-Wayland-x86_64.AppImage
 ```
 
-Если FUSE недоступен, запусти файл с `--appimage-extract-and-run`. Интерфейс открывается в браузере. В Hyprland питомец рисуется через Wayland layer-shell и следит за экранным курсором через `hyprctl`. Правый клик по плашке открывает настройки. Значок в Waybar появляется, если в панели включён модуль `tray`. В окне комнаты доступны игровой режим, блокировка перетаскивания, размер и прозрачность.
+Если FUSE недоступен, запусти файл с `--appimage-extract-and-run`. Комната и конструктор открываются в окне BongoParty. В Hyprland питомец рисуется через Wayland layer-shell и следит за экранным курсором через `hyprctl`. Правый клик по плашке открывает настройки. Значок в Waybar появляется, если в панели включён модуль `tray`. В окне комнаты доступны игровой режим, блокировка перетаскивания, размер и прозрачность.
 
 **Глобальные нажатия.** Явно укажи читаемые устройства, например:
 

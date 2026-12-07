@@ -19,6 +19,7 @@ class Tray:
     def __init__(self, icon, activate):
         from PIL import Image
         self.activate = activate
+        self.available = False
         self.info = Gio.DBusNodeInfo.new_for_xml(XML)
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
         image = Image.open(icon).convert("RGBA")
@@ -36,7 +37,7 @@ class Tray:
         self.path = "/StatusNotifierItem"
         self.object_id = self.bus.register_object(self.path, self.info.interfaces[0], self.call, self.get, None)
         self.watcher = Gio.bus_watch_name_on_connection(self.bus, "org.kde.StatusNotifierWatcher",
-            Gio.BusNameWatcherFlags.NONE, self.register, None)
+            Gio.BusNameWatcherFlags.NONE, self.register, self.unregister)
 
     def call(self, bus, sender, path, interface, method, parameters, invocation):
         invocation.return_value(None)
@@ -48,7 +49,17 @@ class Tray:
     def register(self, bus, name, owner):
         bus.call(name, "/StatusNotifierWatcher", "org.kde.StatusNotifierWatcher",
                  "RegisterStatusNotifierItem", GLib.Variant("(s)", (self.path,)),
-                 None, Gio.DBusCallFlags.NONE, 1500, None, None, None)
+                 None, Gio.DBusCallFlags.NONE, 1500, None, self.registered, None)
+
+    def registered(self, bus, result, _data):
+        try:
+            bus.call_finish(result)
+            self.available = True
+        except GLib.Error:
+            self.available = False
+
+    def unregister(self, _bus, _name):
+        self.available = False
 
     def close(self):
         Gio.bus_unwatch_name(self.watcher)

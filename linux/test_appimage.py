@@ -4,13 +4,20 @@ import subprocess
 import time
 import urllib.request
 
-app = subprocess.Popen(["/out/BongoParty-Wayland-x86_64.AppImage","--appimage-extract-and-run","--no-browser"],
+app = subprocess.Popen(["/out/BongoParty-Wayland-x86_64.AppImage","--appimage-extract-and-run"],
                        stdout=subprocess.PIPE, text=True)
 try:
     url = app.stdout.readline().strip()
     assert url.startswith("http://127.0.0.1:"), url
     assert "Конструктор питомца" in urllib.request.urlopen(url,timeout=5).read().decode()
     assert b"pet-add" in urllib.request.urlopen(url+"constructor.js",timeout=5).read()
+    for _ in range(100):
+        tree = subprocess.check_output(["swaymsg", "-t", "get_tree"], text=True)
+        if '"name": "BongoParty"' in tree:
+            break
+        time.sleep(.05)
+    else:
+        raise RuntimeError("The GTK settings window did not appear")
     origin = url.split("/",3)[0]+"//"+url.split("/",3)[2]
     def api(action, **kwargs):
         request=urllib.request.Request(url+"api",json.dumps(dict(action=action,**kwargs)).encode(),
