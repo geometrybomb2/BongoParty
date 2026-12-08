@@ -1,8 +1,9 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_submodules
-from PyInstaller.utils.hooks import collect_all
+from PyInstaller.utils.hooks import collect_all, collect_data_files
 
 datas = [('models', 'models'), ('web', 'web')]
+datas += collect_data_files('certifi')
 binaries = [('party_worker.exe', '.'), ('sprite_worker.exe', '.')]
 hiddenimports = ['render', 'internet_room', 'pet_layers', 'pygame._sdl2.controller']
 hiddenimports += collect_submodules('OpenGL.platform')

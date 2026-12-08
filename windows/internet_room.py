@@ -10,6 +10,7 @@ import secrets
 import ssl
 import threading
 import time
+import sys
 
 import paho.mqtt.client as mqtt
 from cryptography.exceptions import InvalidSignature, InvalidTag
@@ -26,6 +27,13 @@ HEARTBEAT = 4
 PEER_TIMEOUT = 18
 MAX_PLAYERS = ROOM_LIMIT
 POSES = {"idle", "left", "right", "mouse2"}
+
+
+def broker_tls_context():
+    if sys.platform == "win32":
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    return ssl.create_default_context()
 
 
 def _key(secret, usage):
@@ -119,7 +127,7 @@ class InternetClient:
         self._mqtt = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="bp-" + self.id,
                                  clean_session=True, reconnect_on_failure=False)
         self._mqtt.username_pw_set("demo", "demo1234")
-        self._mqtt.tls_set_context(ssl.create_default_context())
+        self._mqtt.tls_set_context(broker_tls_context())
         self._mqtt.connect_timeout = 5
         self._mqtt.on_connect = self._on_connect
         self._mqtt.on_subscribe = self._on_subscribe

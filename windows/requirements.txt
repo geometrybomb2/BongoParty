@@ -4,4 +4,5 @@ PyOpenGL
 Pillow
 paho-mqtt>=2,<3
 cryptography
+certifi
 live2d-py==1.1.1
