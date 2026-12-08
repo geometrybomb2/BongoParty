@@ -12,6 +12,7 @@ WM_NULL = 0
 
 OPEN, GAME, QUIT = 1, 2, 3
 DRAG, HIDE, RESTART = 4, 5, 6
+RESET_POSITIONS = 7
 OPACITY, SIZE = 100, 200
 WNDPROC = C.WINFUNCTYPE(C.c_ssize_t, W.HWND, W.UINT, W.WPARAM, W.LPARAM)
 
@@ -125,6 +126,7 @@ class Tray:
             self.user.AppendMenuW(menu, 0x10, opacity_menu, "Непрозрачность питомцев")
             self.user.AppendMenuW(menu, 0x10, size_menu, "Размер питомцев")
             self.user.AppendMenuW(menu, 0, HIDE, "Скрыть питомцев (F9)" if self.app.pets_visible else "Показать питомцев (F9)")
+            self.user.AppendMenuW(menu, 0, RESET_POSITIONS, "Сбросить положение всех питомцев")
             self.user.AppendMenuW(menu, 0x800, 0, None)
             self.user.AppendMenuW(menu, 0, RESTART, "Перезапустить")
             self.user.AppendMenuW(menu, 0, QUIT, "Выход")
@@ -146,6 +148,8 @@ class Tray:
                 self.app.apply_pet_options(pet)
         elif command == HIDE:
             self.app.toggle_visible()
+        elif command == RESET_POSITIONS:
+            self.app.reset_positions()
         elif command == RESTART:
             self.app.restart()
         elif command in (OPACITY + value for value in (25, 50, 75, 100)):

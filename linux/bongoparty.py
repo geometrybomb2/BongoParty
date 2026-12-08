@@ -230,7 +230,7 @@ class Party(webui.DesktopUI):
         self.tray = None
         try:
             from status_notifier import Tray
-            self.tray = Tray(Path(__file__).with_name("bongoparty.png"), self.open_settings)
+            self.tray = Tray(Path(__file__).with_name("bongoparty.png"), self.open_settings, self.reset_positions)
         except (GLib.Error, OSError, TypeError):
             pass
         if not settings.no_browser:
@@ -248,6 +248,20 @@ class Party(webui.DesktopUI):
 
     def remember_position(self, key, right, bottom):
         self.saved_positions[key] = [right, bottom]
+        self.save_settings()
+
+    def reset_positions(self):
+        self.saved_positions.clear()
+        screen = Gdk.Screen.get_default()
+        columns = max(1, screen.get_width() // 210)
+        for pet in self.pets.values():
+            surface = pet["surface"]
+            row, column = divmod(pet["slot"], columns)
+            surface.right = min(max(0, screen.get_width() - 210), 12 + column * 210)
+            surface.bottom = min(max(0, screen.get_height() - 200), 12 + row * 200)
+            surface.drag_origin = None
+            surface.place()
+            self.saved_positions[surface.position_key] = [surface.right, surface.bottom]
         self.save_settings()
 
     def select_model(self, path):

@@ -511,6 +511,21 @@ class App:
         self.saved_positions[key] = [x, y]
         self.schedule_settings_save()
 
+    def reset_positions(self):
+        self.saved_positions.clear()
+        area = W.RECT()
+        C.windll.user32.SystemParametersInfoW(48, 0, C.byref(area), 0)
+        columns = max(1, (area.right - area.left - 8) // WIDTH)
+        for uid, pet in self.pets.items():
+            row, column = divmod(self.slots[uid], columns)
+            pet.x = max(area.left, area.right - WIDTH * (column + 1) - 8)
+            pet.y = max(area.top, area.bottom - (HEIGHT + 28) * (row + 1))
+            pet.drag_origin = None
+            pet.position_windows()
+            pet.render(f"position {pet.x} {pet.y}")
+            self.saved_positions[pet.position_key] = [pet.x, pet.y]
+        self.save_settings()
+
     def register(self, path):
         from model_share import model_key
         identity = model_key(path)
