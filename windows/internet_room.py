@@ -19,8 +19,8 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from network import ASSET_LIMIT, ROOM_LIMIT, _label
 from diagnostics import event, error_details
 
-BROKER = "test.mosquitto.org"
-PORT = 8886
+BROKER = "demo.elxmqtt.ru"
+PORT = 8883
 TICK = .2
 HEARTBEAT = 4
 PEER_TIMEOUT = 18
@@ -118,6 +118,7 @@ class InternetClient:
         self.assets = queue.Queue(maxsize=32)
         self._mqtt = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="bp-" + self.id,
                                  clean_session=True, reconnect_on_failure=False)
+        self._mqtt.username_pw_set("demo", "demo1234")
         self._mqtt.tls_set_context(ssl.create_default_context())
         self._mqtt.connect_timeout = 5
         self._mqtt.on_connect = self._on_connect
