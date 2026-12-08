@@ -28,6 +28,7 @@ def key_map():
 def watch(paths, output, stop):
     devices = []
     opened = set()
+    axes = {}
     keys = key_map()
     mouse = {ecodes.BTN_LEFT:"0", ecodes.BTN_MIDDLE:"1", ecodes.BTN_RIGHT:"2",
              ecodes.BTN_SIDE:"3", ecodes.BTN_EXTRA:"4"}
@@ -47,6 +48,19 @@ def watch(paths, output, stop):
                 if resolved in opened:
                     continue
                 device = InputDevice(str(resolved))
+                capabilities = device.capabilities()
+                buttons = capabilities.get(ecodes.EV_KEY, [])
+                if ecodes.BTN_GAMEPAD in buttons or ecodes.BTN_JOYSTICK in buttons:
+                    for code in capabilities.get(ecodes.EV_ABS, []):
+                        if code not in (ecodes.ABS_Z, ecodes.ABS_RZ):
+                            continue
+                        try:
+                            info = device.absinfo(code)
+                        except OSError:
+                            continue
+                        if info.min < 0 < info.max and abs(info.value) < (info.max - info.min) * .1:
+                            continue
+                        axes[(device.fd, code)] = (info.min, info.max, info.value, info.value, False)
                 devices.append(device)
                 opened.add(resolved)
                 selector.register(device.fd, selectors.EVENT_READ, device)
@@ -57,12 +71,24 @@ def watch(paths, output, stop):
                 for selected, _ in selector.select(.25):
                     try:
                         for event in selected.data.read():
+                            key = (selected.fd, event.code)
+                            if event.type == ecodes.EV_ABS and key in axes:
+                                low, high, rest, previous, pressed = axes[key]
+                                extent = max(1, high - low)
+                                distance = abs(event.value - rest) / extent
+                                if not pressed and distance >= .30:
+                                    publish(("key", "", "left"))
+                                    pressed = True
+                                elif pressed and distance <= .15:
+                                    pressed = False
+                                axes[key] = (low, high, rest, previous, pressed)
+                                continue
                             if event.type != ecodes.EV_KEY or event.value != 1:
                                 continue
                             if event.code in mouse:
                                 code = mouse[event.code]
                                 publish(("mouse", code, "right" if code == "0" else "mouse2"))
-                            elif event.code < ecodes.BTN_MISC and event.code != ecodes.KEY_F9:
+                            elif event.code != ecodes.KEY_RESERVED:
                                 publish(("key", f"vk:{keys[event.code]}" if event.code in keys else "", "left"))
                     except BlockingIOError:
                         continue

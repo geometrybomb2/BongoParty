@@ -247,6 +247,8 @@ byId("editor-model").onchange = openEditor;
 byId("editor-tab").onclick = () => showSection(true);
 byId("room-tab").onclick = () => showSection(false);
 byId("pick").onclick = () => perform("pick", {model: byId("model").value});
+byId("models-folder").onclick = () => perform("models-folder", {}, false);
+byId("import-folder").onclick = () => perform("import-folder", {}, false);
 byId("leave").onclick = () => perform("leave");
 byId("resume").onclick = () => perform("resume");
 byId("close").onclick = () => perform("hide", {}, false);

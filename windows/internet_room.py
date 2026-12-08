@@ -16,14 +16,14 @@ from cryptography.exceptions import InvalidSignature, InvalidTag
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from network import ASSET_LIMIT, _label
+from network import ASSET_LIMIT, ROOM_LIMIT, _label
 
 BROKER = "test.mosquitto.org"
 PORT = 8886
 TICK = .2
 HEARTBEAT = 4
 PEER_TIMEOUT = 18
-MAX_PLAYERS = 6
+MAX_PLAYERS = ROOM_LIMIT
 POSES = {"idle", "left", "right", "mouse2"}
 
 

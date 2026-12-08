@@ -194,7 +194,7 @@ class Party(webui.DesktopUI):
         else:
             self.status += " Глобальный курсор доступен в Hyprland."
         input_devices = settings.input_device
-        if not input_devices and os.environ.get("BONGOPARTY_AUTO_INPUT") == "1":
+        if not input_devices:
             input_devices = [str(path) for path in sorted(Path("/dev/input").glob("event*"))
                              if os.access(path, os.R_OK)]
             if not input_devices:
@@ -202,8 +202,6 @@ class Party(webui.DesktopUI):
         if input_devices:
             from desktop_input import watch
             threading.Thread(target=watch, args=(input_devices, self.inputs, self.stop), daemon=True).start()
-        else:
-            self.status += " Чтобы включить глобальные нажатия, укажите устройства при запуске."
         self.settings_window = None
         self.tray = None
         try:
@@ -259,6 +257,11 @@ class Party(webui.DesktopUI):
             return self.state()
         if action == "autostart":
             webui.set_autostart(data.get("enabled") is True)
+            return self.state()
+        if action in ("models-folder", "import-folder"):
+            folder = DATA / ("designs" if action == "models-folder" else "Модели")
+            folder.mkdir(parents=True, exist_ok=True)
+            subprocess.Popen(["xdg-open", str(folder)], start_new_session=True)
             return self.state()
         if action == "hide":
             return self.state()

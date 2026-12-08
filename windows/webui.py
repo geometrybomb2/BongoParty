@@ -353,6 +353,12 @@ class DesktopUI:
         if command == "autostart":
             set_autostart(data.get("enabled") is True)
             return self.state()
+        if command in ("models-folder", "import-folder"):
+            root = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
+            folder = DATA / "designs" if command == "models-folder" else root / "Модели"
+            folder.mkdir(parents=True, exist_ok=True)
+            os.startfile(str(folder))
+            return self.state()
         if command == "hide":
             self.root.after(100, self.hide)
         elif command == "leave":

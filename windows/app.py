@@ -69,8 +69,7 @@ class RawInput:
                         self.held_keys.discard(key)
                     elif virtual_key != 255 and key not in self.held_keys:
                         self.held_keys.add(key)
-                        if virtual_key != 0x78:
-                            self.tap("left", f"vk:{virtual_key}")
+                        self.tap("left", f"vk:{virtual_key}")
                 elif kind == 0:
                     buttons = C.c_uint16.from_buffer(buf, header + 4).value
                     if buttons & 0x001:
@@ -104,6 +103,69 @@ class RawInput:
         D = self.Device
         self.user.RegisterRawInputDevices((D * 2)(D(1, 2, 1, None), D(1, 6, 1, None)), 2, C.sizeof(D))
         self.setter(self.hwnd, -4, self.original)
+
+
+class GamepadInput:
+    def __init__(self):
+        os.environ.setdefault("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1")
+        os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
+        import pygame
+        self.pygame = pygame
+        pygame.display.init()
+        pygame.display.set_mode((1, 1), pygame.HIDDEN)
+        pygame.joystick.init()
+        from pygame._sdl2 import controller
+        controller.init()
+        self.controller = controller
+        self.devices = {}
+        self.controllers = {}
+        self.buttons = {}
+        self.triggers = {}
+
+    def poll(self):
+        pygame = self.pygame
+        pygame.event.pump()
+        pygame.event.clear()
+        active = set()
+        presses = 0
+        for index in range(pygame.joystick.get_count()):
+            joystick = pygame.joystick.Joystick(index)
+            instance = joystick.get_instance_id()
+            active.add(instance)
+            if instance not in self.devices:
+                joystick.init()
+                self.devices[instance] = joystick
+                if self.controller.is_controller(index):
+                    self.controllers[instance] = self.controller.Controller(index)
+            joystick = self.devices[instance]
+            current = {button for button in range(joystick.get_numbuttons()) if joystick.get_button(button)}
+            previous = self.buttons.get(instance, current)
+            presses += len(current - previous)
+            self.buttons[instance] = current
+            controller = self.controllers.get(instance)
+            if controller:
+                for trigger in (4, 5):
+                    key = (instance, trigger)
+                    value = controller.get_axis(trigger) / 32767
+                    down = self.triggers.get(key, False)
+                    if not down and value >= .30:
+                        presses += 1
+                        down = True
+                    elif down and value <= .15:
+                        down = False
+                    self.triggers[key] = down
+        for instance in set(self.devices) - active:
+            self.devices.pop(instance).quit()
+            self.buttons.pop(instance, None)
+            self.controllers.pop(instance, None)
+            for key in [key for key in self.triggers if key[0] == instance]:
+                del self.triggers[key]
+        return presses
+
+    def close(self):
+        self.pygame.joystick.quit()
+        self.controller.quit()
+        self.pygame.display.quit()
 
 
 def lan_ip():
@@ -333,6 +395,7 @@ class App:
         root.resizable(False, False)
         root.protocol("WM_DELETE_WINDOW", self.quit)
         self.client = self.relay = self.raw = None
+        self.gamepad = None
         self.share = self.desktop = self.tray = None
         self.renderer = SharedRenderer()
         self.native_renderer = SharedRenderer(native=True)
@@ -708,6 +771,10 @@ class App:
                 from pet_layers import read_document
                 self.effect_layers = (read_document(own_path) or {}).get("layers", []) if own_path else []
                 self.raw=RawInput(self.root,self.tap)
+                try:
+                    self.gamepad = GamepadInput()
+                except Exception:
+                    self.gamepad = None
                 self.controls(True)
                 self.status.set("Вы в комнате. Скопируйте приглашение, чтобы позвать друга.")
                 if hosting:
@@ -718,6 +785,13 @@ class App:
                         data["credentials"] = c.host_credentials
                     self.save_room(data)
             if self.raw and self.client:
+                if self.gamepad:
+                    try:
+                        for _ in range(self.gamepad.poll()):
+                            self.tap("left")
+                    except Exception:
+                        self.gamepad.close()
+                        self.gamepad = None
                 if self.tray and not self.tray.hotkey_registered:
                     pressed = bool(C.windll.user32.GetAsyncKeyState(0x78) & 0x8000)
                     if pressed and not self.f9_down:
@@ -789,6 +863,9 @@ class App:
         self.generation+=1
         if self.raw: self.raw.close()
         self.raw=None
+        if self.gamepad:
+            self.gamepad.close()
+            self.gamepad = None
         if self.share:
             self.share.close()
             self.share = None

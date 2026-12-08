@@ -13,7 +13,7 @@ def _send(sock, data):
 
 
 ASSET_LIMIT = 70 * 1024
-ROOM_LIMIT = 6
+ROOM_LIMIT = 20
 
 
 def _read(reader):

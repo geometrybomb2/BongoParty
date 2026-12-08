@@ -4,7 +4,7 @@ from PyInstaller.utils.hooks import collect_all
 
 datas = [('models', 'models'), ('web', 'web')]
 binaries = [('party_worker.exe', '.'), ('sprite_worker.exe', '.')]
-hiddenimports = ['render', 'internet_room', 'pet_layers']
+hiddenimports = ['render', 'internet_room', 'pet_layers', 'pygame._sdl2.controller']
 hiddenimports += collect_submodules('OpenGL.platform')
 tmp_ret = collect_all('live2d')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
