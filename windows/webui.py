@@ -23,6 +23,52 @@ DATA = Path(os.environ["LOCALAPPDATA"]) / "BongoCatParty"
 MAX_BODY = 18 * 1024 * 1024
 
 
+def autostart_enabled():
+    if sys.platform == "win32":
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run") as key:
+                winreg.QueryValueEx(key, "BongoParty")
+                return True
+        except FileNotFoundError:
+            return False
+    return (Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) /
+            "autostart" / "bongoparty.desktop").is_file()
+
+
+def set_autostart(enabled):
+    if sys.platform == "win32":
+        import winreg
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run") as key:
+            if enabled:
+                if not getattr(sys, "frozen", False):
+                    raise ValueError("Автозапуск доступен в собранной версии Windows.")
+                winreg.SetValueEx(key, "BongoParty", 0, winreg.REG_SZ, subprocess.list2cmdline([sys.executable]))
+            else:
+                try:
+                    winreg.DeleteValue(key, "BongoParty")
+                except FileNotFoundError:
+                    pass
+        return
+    target = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "autostart" / "bongoparty.desktop"
+    if not enabled:
+        target.unlink(missing_ok=True)
+        return
+    appimage = os.environ.get("APPIMAGE")
+    if appimage:
+        command = [appimage]
+    else:
+        script = Path(__file__).resolve().parents[1] / "linux" / "bongoparty.py"
+        command = [sys.executable, str(script)]
+    if any("\n" in arg or "\r" in arg for arg in command):
+        raise ValueError("Путь к программе содержит недопустимые символы.")
+    def desktop_quote(arg):
+        return '"' + arg.replace("\\", "\\\\").replace('"', '\\"').replace("`", "\\`").replace("$", "\\$").replace("%", "%%") + '"'
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("[Desktop Entry]\nType=Application\nName=BongoParty\nExec=" +
+                      " ".join(map(desktop_quote, command)) + "\nTerminal=false\n", encoding="utf-8")
+
+
 class JobLimits(C.Structure):
     _fields_ = [
         ("process_time", C.c_longlong), ("job_time", C.c_longlong), ("flags", W.DWORD),
@@ -293,7 +339,8 @@ class DesktopUI:
                     mode=app.transport.get(), modes=list(app.mode.cget("values")),
                     address=app.address.get(), code=app.code.get(), status=app.status.get(),
                     busy=str(app.leave.cget("state")) == "normal", connected=app.client is not None,
-                    count=len(app.pets), savedRoom=bool(app.saved_room), maxPlayers=ROOM_LIMIT)
+                    count=len(app.pets), savedRoom=bool(app.saved_room), maxPlayers=ROOM_LIMIT,
+                    autostart=autostart_enabled())
 
     def dispatch(self, data):
         app = self.app
@@ -301,6 +348,9 @@ class DesktopUI:
         status = self.state()
         if command == "state":
             return status
+        if command == "autostart":
+            set_autostart(data.get("enabled") is True)
+            return self.state()
         if command == "hide":
             self.root.after(100, self.hide)
         elif command == "leave":
@@ -385,7 +435,9 @@ class DesktopUI:
         from layers import import_image
         if not isinstance(name, str) or not name.strip() or len(name.strip()) > 60:
             raise ValueError("Введите имя питомца (до 60 символов).")
-        filename = _safe_name(name.strip() + ".model3.json")
+        filename = "".join("_" if ord(char) < 32 or char in '<>:"/\\|?*' else char
+                           for char in name.strip()).rstrip(" .") + ".model3.json"
+        filename = _safe_name(filename)
         if "/" in filename or not isinstance(records, list) or not 1 <= len(records) <= MAX_LAYERS:
             raise ValueError("Проверьте имя и количество слоёв.")
         variants = DATA / "designs"

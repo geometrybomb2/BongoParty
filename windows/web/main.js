@@ -39,6 +39,7 @@ function applyState(data, reset = false) {
   const first = state === null;
   const transition = !first && state.busy !== data.busy;
   state = data;
+  byId("autostart").checked = !!data.autostart;
   for (const id of ["model", "editor-model"]) updateOptions(byId(id), data.models);
   updateOptions(byId("mode"), data.modes);
   if (first || reset || transition) {
@@ -249,6 +250,7 @@ byId("pick").onclick = () => perform("pick", {model: byId("model").value});
 byId("leave").onclick = () => perform("leave");
 byId("resume").onclick = () => perform("resume");
 byId("close").onclick = () => perform("hide", {}, false);
+byId("autostart").onchange = () => perform("autostart", {enabled: byId("autostart").checked});
 byId("invite").onclick = async () => {
   const result = await perform("invite", {}, false);
   if (result?.invite) {

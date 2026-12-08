@@ -108,15 +108,15 @@ class Surface:
             self.owner.open_settings()
             return True
         if event.button == 1 and not self.owner.locked:
-            self.drag_origin = event.x_root, event.y_root, self.right, self.bottom
+            self.drag_origin = event.x, event.y, self.right, self.bottom
             return True
         return False
 
     def drag(self, _widget, event):
         if self.drag_origin:
-            x, y, right, bottom = self.drag_origin
-            self.right = max(0, round(right + x - event.x_root))
-            self.bottom = max(0, round(bottom + y - event.y_root))
+            x, y, _, _ = self.drag_origin
+            self.right = max(0, round(self.right + x - event.x))
+            self.bottom = max(0, round(self.bottom + y - event.y))
             self.place()
         return False
 
@@ -193,9 +193,15 @@ class Party(webui.DesktopUI):
             threading.Thread(target=self.follow_hyprland, daemon=True).start()
         else:
             self.status += " Глобальный курсор доступен в Hyprland."
-        if settings.input_device:
+        input_devices = settings.input_device
+        if not input_devices and os.environ.get("BONGOPARTY_AUTO_INPUT") == "1":
+            input_devices = [str(path) for path in sorted(Path("/dev/input").glob("event*"))
+                             if os.access(path, os.R_OK)]
+            if not input_devices:
+                self.status += " Нет доступа к устройствам ввода. Проверьте права на /dev/input/event*."
+        if input_devices:
             from desktop_input import watch
-            threading.Thread(target=watch, args=(settings.input_device, self.inputs, self.stop), daemon=True).start()
+            threading.Thread(target=watch, args=(input_devices, self.inputs, self.stop), daemon=True).start()
         else:
             self.status += " Чтобы включить глобальные нажатия, укажите устройства при запуске."
         self.settings_window = None
@@ -245,11 +251,14 @@ class Party(webui.DesktopUI):
                     busy=self.busy, connected=self.client is not None, count=len(self.pets),
                     savedRoom=bool(self.saved), maxPlayers=ROOM_LIMIT, linux=True, layeredOnly=not self.live_available,
                     visible=self.visible, opacity=self.opacity, scale=self.scale,
-                    locked=self.locked, gameMode=self.game_mode)
+                    locked=self.locked, gameMode=self.game_mode, autostart=webui.autostart_enabled())
 
     def dispatch(self, data):
         action = data.get("action")
         if action == "state":
+            return self.state()
+        if action == "autostart":
+            webui.set_autostart(data.get("enabled") is True)
             return self.state()
         if action == "hide":
             return self.state()

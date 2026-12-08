@@ -24,6 +24,9 @@ try:
                                         {"Content-Type":"application/json","Origin":origin})
         return json.load(urllib.request.urlopen(request,timeout=10))
     state=api("state")
+    assert state["autostart"] is False
+    assert api("autostart", enabled=True)["autostart"] is True
+    assert api("autostart", enabled=False)["autostart"] is False
     jane=next(name for name in state["models"] if name.startswith("JaneDoe — конструктор ·"))
     assert len(api("pet-load",model=jane)["layers"])==9
     api("host",mode=state["modes"][1],nick="AppImage",model=jane)
