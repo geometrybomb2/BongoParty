@@ -400,6 +400,8 @@ class Party(webui.DesktopUI):
         self.model = data.get("model") if data.get("model") in self.models else self.model
         path = self.models[self.model]
         self.effects = (read_document(path) or {}).get("layers", [])
+        self.toggle_mask = sum(1 << i for i, layer in enumerate(self.effects) if layer["mode"] == "toggle")
+        self.toggle_state = 0
         key = self.identities[path]
         self.mode, self.nick = mode, nick
         self.address, self.code = str(data.get("address", "")), str(data.get("code", ""))
@@ -516,7 +518,8 @@ class Party(webui.DesktopUI):
                 self.status = code
             elif self.client:
                 effects = sum(1 << i for i, layer in enumerate(self.effects) if matching(layer, kind, code))
-                self.client.tap(pose, effects)
+                self.toggle_state ^= effects & self.toggle_mask
+                self.client.tap(pose, effects, self.toggle_state)
                 self.count = min(2**53-1, self.count + 1)
                 self.dirty = True
         if self.client:
@@ -598,6 +601,7 @@ class Party(webui.DesktopUI):
         surface.label.set_text(f'{player["nick"]}  ·  {player["count"]}')
         cursor = player.get("cursor", self.cursor)
         if pet.get("anim"):
+            pet["anim"].set_toggles(player.get("toggles", 0))
             surface.draw(pet["anim"].render(pet["images"], size, now, cursor))
         elif pet.get("live"):
             live = pet["live"]

@@ -43,7 +43,13 @@ def set_autostart(enabled):
             if enabled:
                 if not getattr(sys, "frozen", False):
                     raise ValueError("Автозапуск доступен в собранной версии Windows.")
-                winreg.SetValueEx(key, "BongoParty", 0, winreg.REG_SZ, subprocess.list2cmdline([sys.executable]))
+                executable = sys.executable.replace("'", "''")
+                script = f"Start-Process -FilePath '{executable}' -Verb RunAs"
+                encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
+                command = subprocess.list2cmdline([
+                    "powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-EncodedCommand", encoded
+                ])
+                winreg.SetValueEx(key, "BongoParty", 0, winreg.REG_SZ, command)
             else:
                 try:
                     winreg.DeleteValue(key, "BongoParty")
@@ -69,6 +75,19 @@ def set_autostart(enabled):
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text("[Desktop Entry]\nType=Application\nName=BongoParty\nExec=" +
                       " ".join(map(desktop_quote, command)) + "\nTerminal=false\n", encoding="utf-8")
+
+
+def migrate_windows_autostart():
+    if sys.platform != "win32" or not getattr(sys, "frozen", False):
+        return
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run") as key:
+            command, _ = winreg.QueryValueEx(key, "BongoParty")
+        if command == subprocess.list2cmdline([sys.executable]):
+            set_autostart(True)
+    except OSError:
+        pass
 
 
 class JobLimits(C.Structure):
@@ -134,9 +153,18 @@ def browser_path():
     return None
 
 
+class BrowserProfile:
+    def __init__(self):
+        self.name = str(Path(tempfile.gettempdir()) / ("BongoParty-ui-" + secrets.token_hex(16)))
+
+    def cleanup(self):
+        shutil.rmtree(self.name, ignore_errors=True)
+
+
 class DesktopUI:
     def __init__(self, app):
         self.app = app
+        migrate_windows_autostart()
         self.root = app.root
         self.actions = queue.Queue(maxsize=24)
         self.token = secrets.token_urlsafe(24)
@@ -145,6 +173,7 @@ class DesktopUI:
         self.close_browser_at = None
         self.show_after_close = False
         self.seen_window = False
+        self.browser_start_deadline = None
         self.window_check = 0.
         self.profile = None
         self.closed = False
@@ -237,21 +266,37 @@ class DesktopUI:
         browser = browser_path()
         if browser:
             if self.profile is None:
-                self.profile = tempfile.TemporaryDirectory(prefix="BongoParty-ui-")
+                self.profile = BrowserProfile()
             self.seen_window = False
-            self.tab = subprocess.Popen([
+            self.browser_start_deadline = time.monotonic() + 8
+            args = [
                 str(browser), f"--user-data-dir={self.profile.name}", "--no-first-run",
                 "--no-default-browser-check", "--disable-background-mode", "--disable-features=Translate",
                 "--disable-extensions", "--disable-sync", "--disable-background-networking",
                 "--window-size=1040,810", f"--app={self.url}",
-            ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            ]
+            if C.windll.shell32.IsUserAnAdmin():
+                try:
+                    import desktop_browser
+                    self.tab = desktop_browser.launch(args)
+                except OSError:
+                    self.show_fallback()
+                    return
+            else:
+                self.tab = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
                 self.browser_job = BrowserJob(self.tab)
             except OSError:
                 # The window can still close Chromium normally under a restricted host job.
                 self.browser_job = None
         else:
-            webbrowser.open(self.url)
+            self.show_fallback()
+
+    def show_fallback(self):
+        self.browser_start_deadline = None
+        self.app.status.set("Окно настроек не открылось. Доступно резервное управление комнатой.")
+        self.root.deiconify()
+        self.root.lift()
 
     def release_browser(self):
         if self.browser_job:
@@ -297,11 +342,14 @@ class DesktopUI:
         if not self.tab:
             return
         if self.tab.poll() is not None:
+            failed_start = not self.seen_window and self.close_browser_at is None
             self.release_browser()
             self.close_browser_at = None
             if self.show_after_close:
                 self.show_after_close = False
                 self.show()
+            elif failed_start:
+                self.show_fallback()
             return
         now = time.monotonic()
         if self.close_browser_at is not None:
@@ -315,6 +363,13 @@ class DesktopUI:
         if now >= self.window_check:
             self.window_check = now + .2
             window = self.browser_window()
+            if window:
+                self.browser_start_deadline = None
+                self.root.withdraw()
+            elif self.browser_start_deadline is not None and now >= self.browser_start_deadline:
+                self.hide()
+                self.show_fallback()
+                return
             if (window and C.windll.user32.IsIconic(window)) or (not window and self.seen_window):
                 self.hide()
 

@@ -27,9 +27,9 @@
     }
     records.forEach((layer, index) => {
       const img = stage.children[index];
-      const active = layer.trigger === "blink" ? now < blinkEnd : now < (layer.until || 0);
+      const active = layer.mode === "toggle" ? !!layer.toggled : layer.trigger === "blink" ? now < blinkEnd : now < (layer.until || 0);
       const source = active && layer.mode === "replace" ? layer.alternate || layer.image : layer.image;
-      img.hidden = !source || (layer.mode === "show" && !["always", "cursor"].includes(layer.trigger) && !active);
+      img.hidden = !source || (["show", "toggle"].includes(layer.mode) && !["always", "cursor"].includes(layer.trigger) && !active);
       if (source && img.getAttribute("src") !== source) img.src = source;
       let x = layer.x, y = layer.y;
       if (layer.trigger === "cursor") {
@@ -79,7 +79,14 @@
           }
           layer[key] = cfg.type === "number" ? Number(input.value) : input.value;
           if (key === "name") summary.textContent = input.value;
-          if (key === "trigger") { layer.code = "any"; redraw(index); }
+          if (key === "trigger") {
+            layer.code = "any";
+            if (layer.mode === "toggle" && !["key", "mouse"].includes(layer.trigger)) layer.mode = "show";
+            redraw(index);
+          }
+          if (key === "mode" && layer.mode === "toggle" && !["key", "mouse"].includes(layer.trigger)) {
+            layer.trigger = "key"; layer.code = "any"; redraw(index);
+          }
           render();
         };
         wrap.append(input); fields.append(wrap);
@@ -88,7 +95,7 @@
       field(layer.image ? "Заменить основной кадр" : "Основной кадр", "image", {type:"file",accept:"image/png,image/jpeg,image/webp"});
       field(layer.alternate ? "Заменить второй кадр" : "Второй кадр", "alternate", {type:"file",accept:"image/png,image/jpeg,image/webp"});
       field("Событие", "trigger", {options:[["always","Всегда"],["blink","Случайное моргание"],["cursor","Курсор"],["key","Клавиатура"],["mouse","Кнопка мыши"]]});
-      field("Действие", "mode", {options:[["show","Показать"],["replace","Заменить кадр"],["move","Подвинуть"]]});
+      field("Действие", "mode", {options:[["show","Показать"],["toggle","Показать (переключатель)"],["replace","Заменить кадр"],["move","Подвинуть"]]});
       if (layer.trigger === "key") {
         const keys = [["any","Любая клавиша"]];
         for (let code=1; code<255; code++) {
@@ -132,6 +139,7 @@
   function trigger(kind, code) {
     const now = performance.now();
     for (const layer of records) if (layer.trigger === kind && (layer.code === "any" || layer.code === code)) {
+      if (layer.mode === "toggle") layer.toggled = !layer.toggled;
       layer.started = now; layer.until = now + layer.duration * 1000;
     }
     render(now);

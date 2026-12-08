@@ -131,7 +131,7 @@ class Relay:
                 if type(count) is not int or not 0 <= count < 2**53:
                     raise ValueError('Неверный счётчик')
                 user = dict(id=uid, nick=_label(hello.get('nick'), 48),
-                            model=_label(hello.get('model'), 256), count=count, pose='idle', cursor=[0.0, 0.0])
+                            model=_label(hello.get('model'), 256), count=count, pose='idle', cursor=[0.0, 0.0], toggles=0)
                 with self._lock:
                     if self._closed or len(self._peers) >= ROOM_LIMIT:
                         raise ValueError("В комнате нет свободных мест")
@@ -160,6 +160,8 @@ class Relay:
                             user["pose"] = msg["tap"]
                             mask = msg.get("effects", 0)
                             user["effects"] = mask if type(mask) is int and 0 <= mask < 2**32 else 0
+                            toggles = msg.get("toggles", 0)
+                            user["toggles"] = toggles if type(toggles) is int and 0 <= toggles < 2**32 else 0
                         else:
                             raise ValueError("Неизвестное движение")
                         self._broadcast()
@@ -261,12 +263,12 @@ class Client:
         finally:
             self.close()
 
-    def tap(self, pose, effects=0):
+    def tap(self, pose, effects=0, toggles=0):
         if pose not in POSES:
             raise ValueError("Неизвестное движение")
         if not self._closed:
             try:
-                self._outgoing.put_nowait({'tap': pose, 'effects': effects})
+                self._outgoing.put_nowait({'tap': pose, 'effects': effects, 'toggles': toggles})
             except queue.Full:
                 event("lan_send_queue_full", pending=self._outgoing.qsize())
                 with self._event_lock:

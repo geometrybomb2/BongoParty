@@ -5,7 +5,7 @@ from layers import LAYER_FILE, image_path
 
 MAX_LAYERS = 32
 TRIGGERS = {'always', 'blink', 'cursor', 'key', 'mouse'}
-MODES = {'show', 'replace', 'move'}
+MODES = {'show', 'replace', 'move', 'toggle'}
 
 
 def number(value, lower, upper, name):
@@ -40,6 +40,8 @@ def validate(document):
         alternate = path('alternate')
         if mode == 'replace' and alternate is None:
             raise ValueError('Для замены нужен второй кадр')
+        if mode == 'toggle' and trigger not in ('key', 'mouse'):
+            raise ValueError('Переключатель работает с клавиатурой или кнопкой мыши')
         code = layer.get('code', 'any')
         if not isinstance(code, str) or len(code) > 24 or not code:
             raise ValueError('Некорректная кнопка')
@@ -61,7 +63,7 @@ def matching(layer, kind, code):
 
 def draw_layer(canvas, image, layer, cursor=(0, 0), progress=0, active=False, cache=None, key=None):
     width, height = canvas.size
-    if layer['mode'] == 'show' and layer['trigger'] not in ('always', 'cursor') and not active:
+    if layer['mode'] in ('show', 'toggle') and layer['trigger'] not in ('always', 'cursor') and not active:
         return
     target_width = max(1, round(width * layer['scale']))
     target_height = max(1, round(target_width * image.height / image.width))
@@ -105,6 +107,7 @@ class LayerState:
         self.document = validate(document)
         self.until = [0.0] * len(self.document['layers'])
         self.started = [0.0] * len(self.document['layers'])
+        self.toggles = 0
         self.random_delay = random_delay or (lambda: random.uniform(2.5, 6.0))
         self.next_blink = now + self.random_delay()
         self.blink_end = 0.0
@@ -115,6 +118,8 @@ class LayerState:
             return
         for index, layer in enumerate(self.document['layers']):
             if matching(layer, kind, code):
+                if layer['mode'] == 'toggle':
+                    self.toggles ^= 1 << index
                 self.started[index] = now
                 self.until[index] = now + layer['duration']
 
@@ -123,6 +128,10 @@ class LayerState:
             if mask & (1 << index) and layer['trigger'] in ('key', 'mouse'):
                 self.started[index] = now
                 self.until[index] = now + layer['duration']
+
+    def set_toggles(self, mask):
+        if type(mask) is int and 0 <= mask < 2**32:
+            self.toggles = mask
 
     def update_blink(self, now):
         if now >= self.next_blink:
@@ -133,7 +142,8 @@ class LayerState:
         self.update_blink(now)
         canvas = Image.new('RGBA', size)
         for index, layer in enumerate(self.document['layers']):
-            active = (now < self.blink_end if layer['trigger'] == 'blink'
+            active = (bool(self.toggles & (1 << index)) if layer['mode'] == 'toggle'
+                      else now < self.blink_end if layer['trigger'] == 'blink'
                       else now < self.until[index])
             progress = 0.0
             if active and layer['mode'] == 'move':

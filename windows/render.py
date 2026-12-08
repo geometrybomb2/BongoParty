@@ -322,6 +322,8 @@ class LayeredPet:
             return
         if command[0] == "effects":
             self.state.activate(command[1], now)
+        elif command[0] == "toggles":
+            self.state.set_toggles(command[1])
         elif command[0] == "opacity":
             self.overlay.blend.opacity = round(command[1] * 255 / 100)
         elif command[0] == "visible":
@@ -369,7 +371,7 @@ class RenderPet:
         self.moving_until = 0.
 
     def command(self, command, now):
-        if isinstance(command, list) and command[0] == "effects":
+        if isinstance(command, list) and command[0] in ("effects", "toggles"):
             return
         if isinstance(command, (list, tuple)) and command[0] == "opacity":
             self.overlay.blend.opacity = round(command[1] * 255 / 100)

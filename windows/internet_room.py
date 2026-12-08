@@ -70,7 +70,9 @@ def _player(raw):
         raise ValueError("BAD_CURSOR")
     mask = raw.get("effects", 0)
     mask = mask if type(mask) is int and 0 <= mask < 2**32 else 0
-    return dict(id=uid, effects=mask, nick=_label(raw.get("nick"), 48), model=_label(raw.get("model"), 256),
+    toggles = raw.get("toggles", 0)
+    toggles = toggles if type(toggles) is int and 0 <= toggles < 2**32 else 0
+    return dict(id=uid, effects=mask, toggles=toggles, nick=_label(raw.get("nick"), 48), model=_label(raw.get("model"), 256),
                 count=count, pose=pose, cursor=cursor)
 
 
@@ -294,7 +296,7 @@ class InternetClient:
                 if self._dirty or now - self._last_sent > HEARTBEAT:
                     self._publish()
 
-    def tap(self, pose, effects=0):
+    def tap(self, pose, effects=0, toggles=0):
         if pose not in POSES - {"idle"}:
             return
         with self._lock:
@@ -302,6 +304,7 @@ class InternetClient:
                 return
             self._own["pose"] = pose
             self._own["effects"] = effects
+            self._own["toggles"] = toggles
             self._own["count"] += 1
             self._dirty = True
             self._notify()

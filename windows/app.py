@@ -272,6 +272,7 @@ class Pet:
         self.position_windows()
         self.count = None
         self.cursor = None
+        self.toggles = None
         self.last = None
         if path and renderer:
             if not renderer.send("open", self.renderer_id, [str(path), x, y, scale]):
@@ -368,6 +369,11 @@ class Pet:
         self.badge.itemconfigure(self.name_label, text=nick if len(nick) <= 12 else nick[:11] + "…")
         self.badge.itemconfigure(self.count_label, text=str(info["count"]))
         cursor = info.get("cursor")
+        toggles = info.get("toggles", 0)
+        if type(toggles) is int and 0 <= toggles < 2**32 and toggles != self.toggles:
+            if self.renderer and self.path:
+                self.renderer.send("command", self.renderer_id, ["toggles", toggles])
+            self.toggles = toggles
         if cursor and cursor != self.cursor:
             self.render(f"move {cursor[0]} {cursor[1]}")
             self.cursor = cursor
@@ -749,7 +755,8 @@ class App:
                 kind = "key" if pose == "left" else "mouse"
                 mask = sum(1 << i for i, layer in enumerate(getattr(self, "effect_layers", []))
                            if matching(layer, kind, code))
-                self.client.tap(pose, mask)
+                self.toggle_state ^= mask & self.toggle_mask
+                self.client.tap(pose, mask, self.toggle_state)
                 self.click_count = min(self.click_count + 1, 2**53 - 1)
                 self.count_dirty = True
             except OSError: pass
@@ -835,6 +842,8 @@ class App:
                     self.code.set(c.invite)
                 from pet_layers import read_document
                 self.effect_layers = (read_document(own_path) or {}).get("layers", []) if own_path else []
+                self.toggle_mask = sum(1 << i for i, layer in enumerate(self.effect_layers) if layer["mode"] == "toggle")
+                self.toggle_state = 0
                 self.raw=RawInput(self.root,self.tap)
                 try:
                     self.gamepad = GamepadInput()
