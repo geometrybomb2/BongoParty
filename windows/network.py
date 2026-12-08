@@ -6,6 +6,7 @@ import secrets
 import socket
 import threading
 import uuid
+from diagnostics import event, error_details
 
 
 def _send(sock, data):
@@ -76,6 +77,7 @@ class Relay:
             self._server.close()
             raise
         self.port = self._server.getsockname()[1]
+        event("lan_host_started")
         threading.Thread(target=self._accept, daemon=True).start()
 
     def _accept(self):
@@ -162,6 +164,7 @@ class Relay:
                             raise ValueError("Неизвестное движение")
                         self._broadcast()
         except (ValueError, OSError, RecursionError) as exc:
+            event("lan_host_peer_disconnected", joined=uid in self._peers, **error_details(exc))
             with self._lock:
                 if uid not in self._peers:
                     try:
@@ -185,6 +188,7 @@ class Relay:
 
     def close(self):
         self._closed = True
+        event("lan_host_closed", peers=len(self._peers))
         _close(self._server)
         # Release pending writes before acquiring the state lock.
         for sock in self._connections.copy():
@@ -198,7 +202,12 @@ class Client:
         self.assets = queue.Queue(maxsize=32)
         self._closed = False
         self._outgoing = queue.Queue(maxsize=1024)
-        self._sock = socket.create_connection((host, port), timeout=5)
+        event("lan_connect_start")
+        try:
+            self._sock = socket.create_connection((host, port), timeout=5)
+        except OSError as exc:
+            event("lan_connect_error", **error_details(exc))
+            raise
         self._reader = self._sock.makefile('rb')
         try:
             self._sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -208,12 +217,14 @@ class Client:
                 raise ValueError(hello.get('error', 'Сервер отклонил подключение'))
             self.id = hello['id']
             self._sock.settimeout(None)
-        except Exception:
+        except Exception as exc:
+            event("lan_handshake_error", **error_details(exc))
             self._reader.close()
             self._sock.close()
             raise
         threading.Thread(target=self._receive, daemon=True).start()
         threading.Thread(target=self._write_taps, daemon=True).start()
+        event("lan_connect_ready")
 
     def _receive(self):
         try:
@@ -242,6 +253,8 @@ class Client:
                         if not self._closed:
                             _offer(self.events, ('state', state))
         except (OSError, ValueError, RecursionError) as exc:
+            if not self._closed:
+                event("lan_receive_error", **error_details(exc))
             with self._event_lock:
                 if not self._closed:
                     _offer(self.events, ('error', str(exc)))
@@ -255,6 +268,7 @@ class Client:
             try:
                 self._outgoing.put_nowait({'tap': pose, 'effects': effects})
             except queue.Full:
+                event("lan_send_queue_full", pending=self._outgoing.qsize())
                 with self._event_lock:
                     _offer(self.events, ('error', 'Сервер не успевает принимать нажатия'))
                     self.close()
@@ -280,7 +294,9 @@ class Client:
                 if message is None:
                     break
                 _send(self._sock, message)
-        except OSError:
+        except OSError as exc:
+            if not self._closed:
+                event("lan_send_error", **error_details(exc))
             # The receive thread reports loss of the same socket.
             _close(self._sock)
 

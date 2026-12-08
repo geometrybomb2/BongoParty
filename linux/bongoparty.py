@@ -27,6 +27,8 @@ os.environ.setdefault("LOCALAPPDATA", str(Path.home()))
 import webui
 from model_share import ModelShare, model_key
 from network import Client, Relay, ROOM_LIMIT
+from diagnostics import event, error_details
+import preferences
 from pet_layers import LayerState, load_images, matching, read_document
 
 DATA = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "BongoParty"
@@ -65,8 +67,9 @@ def lan_address(port):
 
 
 class Surface:
-    def __init__(self, owner, slot):
+    def __init__(self, owner, slot, position_key):
         self.owner = owner
+        self.position_key = position_key
         self.window = Gtk.Window()
         self.window.set_app_paintable(True)
         self.window.set_visual(self.window.get_screen().get_rgba_visual())
@@ -77,6 +80,10 @@ class Surface:
         GtkLayerShell.set_anchor(self.window, GtkLayerShell.Edge.BOTTOM, True)
         GtkLayerShell.set_anchor(self.window, GtkLayerShell.Edge.RIGHT, True)
         self.right, self.bottom = 12 + slot % 3 * 210, 12 + slot // 3 * 200
+        saved = preferences.position(owner.saved_positions, position_key)
+        screen = Gdk.Screen.get_default()
+        if saved and 0 <= saved[0] < screen.get_width() and 0 <= saved[1] < screen.get_height():
+            self.right, self.bottom = saved
         self.place()
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.picture = Gtk.Image()
@@ -121,6 +128,8 @@ class Surface:
         return False
 
     def release(self, *_):
+        if self.drag_origin is not None:
+            self.owner.remember_position(self.position_key, self.right, self.bottom)
         self.drag_origin = None
 
     def options(self):
@@ -161,10 +170,22 @@ class Party(webui.DesktopUI):
         saved_count = read_json(DATA/"count.json", 0)
         self.count = max(0, min(2**53-1, saved_count)) if type(saved_count) is int else 0
         self.saved = read_json(DATA/"room.json", {})
-        self.visible = True
-        self.locked = self.game_mode = False
-        self.opacity = 100
-        self.scale = 100
+        if not isinstance(self.saved, dict):
+            self.saved = {}
+        self.settings_path = DATA / "settings.json"
+        self.saved_settings = preferences.load(self.settings_path)
+        positions = self.saved_settings.get("positions")
+        self.saved_positions = positions if isinstance(positions, dict) else {}
+        self.nick = preferences.string(self.saved_settings, "nick",
+                                       preferences.string(self.saved, "nick", self.nick, 48), 48)
+        self.mode = self.saved_settings.get("mode") if self.saved_settings.get("mode") in MODES else self.mode
+        self.address = preferences.string(self.saved_settings, "address", "", 200)
+        self.code = preferences.string(self.saved_settings, "code", "", 512)
+        self.visible = preferences.boolean(self.saved_settings, "visible", True)
+        self.locked = preferences.boolean(self.saved_settings, "locked", False)
+        self.game_mode = preferences.boolean(self.saved_settings, "game_mode", False)
+        self.opacity = preferences.integer(self.saved_settings, "opacity", 100, 10, 100)
+        self.scale = preferences.integer(self.saved_settings, "scale", 100, 50, 200)
         self.cursor = (0., 0.)
         self.last_sent = None
         self.cursor_inbox = queue.Queue(1)
@@ -184,11 +205,14 @@ class Party(webui.DesktopUI):
             except (OSError, ValueError, TypeError, KeyError):
                 continue
         self.model = next((name for name in self.models if name.startswith("JaneDoe — конструктор")), next(iter(self.models)))
+        saved_model = self.saved_settings.get("model")
+        if isinstance(saved_model, str) and saved_model in self.models:
+            self.model = saved_model
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), self.handler())
         self.origin = f"http://127.0.0.1:{self.server.server_port}"
         self.url = f"{self.origin}/{self.token}/"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
-        GLib.timeout_add(33, self.tick)
+        GLib.timeout_add(33, self.tick_logged)
         if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
             threading.Thread(target=self.follow_hyprland, daemon=True).start()
         else:
@@ -211,6 +235,20 @@ class Party(webui.DesktopUI):
             pass
         if not settings.no_browser:
             self.open_settings()
+
+    def save_settings(self):
+        data = dict(nick=self.nick, model=self.model, mode=self.mode, address=self.address,
+                    code=self.code, visible=self.visible, locked=self.locked,
+                    game_mode=self.game_mode, opacity=self.opacity, scale=self.scale,
+                    positions=self.saved_positions)
+        try:
+            preferences.save(self.settings_path, data)
+        except OSError:
+            self.status = "Не удалось сохранить настройки."
+
+    def remember_position(self, key, right, bottom):
+        self.saved_positions[key] = [right, bottom]
+        self.save_settings()
 
     def select_model(self, path):
         key = model_key(path)
@@ -255,8 +293,26 @@ class Party(webui.DesktopUI):
         action = data.get("action")
         if action == "state":
             return self.state()
+        if action == "preferences" and not self.busy:
+            for key, limit in (("nick", 48), ("address", 200), ("code", 512)):
+                value = data.get(key)
+                if isinstance(value, str) and len(value) <= limit:
+                    setattr(self, key, value)
+            if data.get("mode") in MODES:
+                self.mode = data["mode"]
+            model = data.get("model")
+            if isinstance(model, str) and model in self.models:
+                self.model = model
+            self.save_settings()
+            return self.state()
         if action == "autostart":
             webui.set_autostart(data.get("enabled") is True)
+            return self.state()
+        if action == "logs-folder":
+            from diagnostics import log_directory
+            folder = log_directory()
+            folder.mkdir(parents=True, exist_ok=True)
+            subprocess.Popen(["xdg-open", str(folder)], start_new_session=True)
             return self.state()
         if action in ("models-folder", "import-folder"):
             folder = DATA / ("designs" if action == "models-folder" else "Модели")
@@ -273,6 +329,7 @@ class Party(webui.DesktopUI):
             self.game_mode = data.get("gameMode") is True
             self.opacity = min(100, max(10, int(data.get("opacity", 100))))
             self.scale = min(200, max(50, int(data.get("scale", 100))))
+            self.save_settings()
             for pet in self.pets.values():
                 pet["surface"].options()
         elif action == "leave":
@@ -346,10 +403,12 @@ class Party(webui.DesktopUI):
         key = self.identities[path]
         self.mode, self.nick = mode, nick
         self.address, self.code = str(data.get("address", "")), str(data.get("code", ""))
+        self.save_settings()
         self.busy = True
         self.generation += 1
         generation = self.generation
         self.status = "Подключение…"
+        event("room_connect_requested", transport="internet" if mode == MODES[0] else "lan", host=hosting)
         count = self.count
         address, code = self.address, self.code
 
@@ -367,6 +426,7 @@ class Party(webui.DesktopUI):
                     client = Client(host, int(port), code, nick, key, count=count)
                 self.start_results.put((generation, client, relay, hosting, key, path, ""))
             except Exception as error:
+                event("room_connect_error", **error_details(error))
                 if relay:
                     relay.close()
                 self.start_results.put((generation, None, None, hosting, key, path, str(error)))
@@ -384,7 +444,9 @@ class Party(webui.DesktopUI):
                     pass
                 self.cursor_inbox.put_nowait(position)
 
-    def disconnect(self):
+    def disconnect(self, requested=True):
+        if self.client or self.relay:
+            event("room_disconnected", requested=requested)
         self.generation += 1
         self.busy = False
         for connection in (self.share, self.client, self.relay):
@@ -396,6 +458,13 @@ class Party(webui.DesktopUI):
         self.pets.clear()
         save_json(DATA/"count.json", self.count)
         self.status = "Вне комнаты."
+
+    def tick_logged(self):
+        try:
+            return self.tick()
+        except Exception as error:
+            event("room_runtime_error", **error_details(error))
+            raise
 
     def tick(self):
         for _ in range(24):
@@ -424,6 +493,7 @@ class Party(webui.DesktopUI):
             self.code = relay.code if relay else getattr(client, "invite", self.code)
             if relay:
                 self.address = lan_address(relay.port)
+            self.save_settings()
             self.status = "Комната открыта."
             if hosting:
                 self.saved = dict(mode=self.mode, nick=self.nick, model=self.model)
@@ -456,7 +526,8 @@ class Party(webui.DesktopUI):
             while not self.client.events.empty():
                 kind, players = self.client.events.get_nowait()
                 if kind == "error":
-                    self.disconnect()
+                    event("room_network_error")
+                    self.disconnect(requested=False)
                     self.status = str(players)
                     break
                 if kind == "state":
@@ -484,7 +555,14 @@ class Party(webui.DesktopUI):
             uid = player["id"]
             if uid not in self.pets:
                 slot = next(i for i in range(ROOM_LIMIT) if i not in {p["slot"] for p in self.pets.values()})
-                self.pets[uid] = dict(slot=slot, surface=Surface(self, slot), path=None)
+                base_key = preferences.position_key(player, self.client.id)
+                key = base_key
+                used_keys = {p["surface"].position_key for p in self.pets.values()}
+                suffix = 2
+                while key in used_keys:
+                    key = f"{base_key}-{suffix}"
+                    suffix += 1
+                self.pets[uid] = dict(slot=slot, surface=Surface(self, slot, key), path=None)
             pet = self.pets[uid]
             if pet.get("count") != player["count"]:
                 if "count" in pet:

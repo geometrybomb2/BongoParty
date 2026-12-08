@@ -15,6 +15,7 @@ let previewKey = "";
 let previewTimer;
 let pointerUntil = 0;
 let pressUntil = 0;
+let preferencesTimer;
 const savedPreviews = new Map();
 
 async function api(action, extra = {}) {
@@ -61,6 +62,13 @@ function applyState(data, reset = false) {
     byId("pick").hidden = data.layeredOnly;
     byId("close").hidden = true;
     byId("linux-desktop").hidden = false;
+    if (first) {
+      byId("linux-visible").checked = data.visible;
+      byId("linux-game").checked = data.gameMode;
+      byId("linux-locked").checked = data.locked;
+      byId("linux-opacity").value = data.opacity;
+      byId("linux-scale").value = data.scale;
+    }
   }
   modeFields();
   if (!editor.hidden && data.busy) showSection(false);
@@ -241,6 +249,16 @@ async function perform(action, extra = {}, reset = true) {
 for (const action of ["host", "join"]) {
   byId(action).onclick = () => perform(action, Object.fromEntries(editable.map(key => [key, byId(key).value])));
 }
+for (const id of editable) {
+  byId(id).addEventListener(id === "nick" || id === "address" || id === "code" ? "input" : "change", () => {
+    if (state?.busy) return;
+    clearTimeout(preferencesTimer);
+    preferencesTimer = setTimeout(() => {
+      api("preferences", Object.fromEntries(editable.map(key => [key, byId(key).value])))
+        .catch(error => { byId("status").textContent = error.message; });
+    }, 350);
+  });
+}
 byId("mode").onchange = modeFields;
 byId("model").onchange = () => preview(byId("model").value);
 byId("editor-model").onchange = openEditor;
@@ -249,6 +267,7 @@ byId("room-tab").onclick = () => showSection(false);
 byId("pick").onclick = () => perform("pick", {model: byId("model").value});
 byId("models-folder").onclick = () => perform("models-folder", {}, false);
 byId("import-folder").onclick = () => perform("import-folder", {}, false);
+byId("logs-folder").onclick = () => perform("logs-folder", {}, false);
 byId("leave").onclick = () => perform("leave");
 byId("resume").onclick = () => perform("resume");
 byId("close").onclick = () => perform("hide", {}, false);

@@ -141,6 +141,7 @@ class Tray:
             self.app.set_game_mode(not self.app.game_mode)
         elif command == DRAG:
             self.app.drag_enabled = not self.app.drag_enabled
+            self.app.schedule_settings_save()
             for pet in self.app.pets.values():
                 self.app.apply_pet_options(pet)
         elif command == HIDE:

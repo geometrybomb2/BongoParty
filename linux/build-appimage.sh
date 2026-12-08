@@ -10,7 +10,7 @@ mkdir -p "$conf/windows" "$conf/linux" "$(dirname "$output")"
 for file in bongoparty.py desktop_input.py hyprland.py live2d_backend.py status_notifier.py bongoparty.png; do
     cp "$source_dir/linux/$file" "$conf/linux/"
 done
-for file in webui.py model_share.py layers.py pet_layers.py network.py internet_room.py render.py; do
+for file in webui.py model_share.py layers.py pet_layers.py network.py internet_room.py diagnostics.py preferences.py render.py; do
     cp "$source_dir/windows/$file" "$conf/windows/"
 done
 cp -R "$source_dir/windows/web" "$conf/windows/"

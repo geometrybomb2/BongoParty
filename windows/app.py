@@ -3,6 +3,7 @@ from ctypes import wintypes as W
 from pathlib import Path
 
 import os
+os.environ["OPENBLAS_NUM_THREADS"] = "1"
 import json
 import queue
 import runpy
@@ -14,6 +15,7 @@ import time
 import uuid
 import tkinter as tk
 from tkinter import filedialog, ttk
+import preferences
 
 BASE = Path(__file__).resolve().parent
 MODELS = BASE / "models"
@@ -251,7 +253,7 @@ class Pet:
         self.badge = badge
         badge.bind("<ButtonPress-1>", self.start_drag)
         badge.bind("<B1-Motion>", self.drag)
-        badge.bind("<ButtonRelease-1>", lambda _: setattr(self, "drag_origin", None))
+        badge.bind("<ButtonRelease-1>", self.finish_drag)
         badge.bind("<Button-3>", lambda _: show() if not self.game_mode else None)
         self.proc = None
         self.renderer = renderer
@@ -265,6 +267,7 @@ class Pet:
         self.height = round(HEIGHT * scale / 100)
         self.drag_enabled = True
         self.drag_origin = None
+        self.on_move = None
         self.game_mode = False
         self.position_windows()
         self.count = None
@@ -282,9 +285,9 @@ class Pet:
             self.placeholder()
 
     def position_windows(self):
-        self.win.geometry(f"172x30+{self.x + (self.width - 172)//2}+{self.y+self.height-2}")
+        self.win.geometry(f"172x30{self.x + (self.width - 172)//2:+d}{self.y+self.height-2:+d}")
         if self.fallback:
-            self.fallback.geometry(f"{self.width}x{self.height}+{self.x}+{self.y}")
+            self.fallback.geometry(f"{self.width}x{self.height}{self.x:+d}{self.y:+d}")
 
     def start_drag(self, event):
         if not self.game_mode and self.drag_enabled:
@@ -298,6 +301,11 @@ class Pet:
             self.x, self.y = x, y
             self.position_windows()
             self.render(f"position {x} {y}")
+
+    def finish_drag(self, _event):
+        if self.drag_origin is not None and self.on_move:
+            self.on_move(self.x, self.y)
+        self.drag_origin = None
 
     def apply_click_through(self, window):
         window.update_idletasks()
@@ -403,16 +411,21 @@ class App:
         self.native_renderer_failed = False
         self.sprite_renderer_failed = False
         self.saved_room = self.read_room()
+        self.settings_path = LIBRARY.with_name("settings.json")
+        self.saved_settings = preferences.load(self.settings_path)
+        positions = self.saved_settings.get("positions")
+        self.saved_positions = positions if isinstance(positions, dict) else {}
+        self.settings_save_job = None
         self.click_count = self.read_click_count()
         self.count_dirty = False
         self.count_last_saved = time.monotonic()
-        self.game_mode = False
-        self.drag_enabled = True
-        self.pets_visible = True
+        self.game_mode = preferences.boolean(self.saved_settings, "game_mode", False)
+        self.drag_enabled = preferences.boolean(self.saved_settings, "drag_enabled", True)
+        self.pets_visible = preferences.boolean(self.saved_settings, "visible", True)
         self.next_topmost = 0.0
         self.f9_down = False
-        self.opacity = 100
-        self.pet_scale = 100
+        self.opacity = preferences.integer(self.saved_settings, "opacity", 100, 10, 100)
+        self.pet_scale = preferences.integer(self.saved_settings, "scale", 100, 50, 200)
         self.members = []
         self.asset_errors = set()
         self.pets = {}
@@ -427,11 +440,16 @@ class App:
         self.pending = queue.Queue()
         self.generation = 0
         self.slots = {}
-        self.nick = tk.StringVar(value=os.environ.get("USERNAME","Игрок")[:20])
-        self.model = tk.StringVar(value=next(iter(self.models), "Кот"))
-        self.transport = tk.StringVar(value=INTERNET)
-        self.address = tk.StringVar()
-        self.code = tk.StringVar()
+        default_nick = preferences.string(self.saved_room, "nick", os.environ.get("USERNAME", "Игрок")[:20], 48)
+        self.nick = tk.StringVar(value=preferences.string(self.saved_settings, "nick", default_nick, 48))
+        saved_model = self.saved_settings.get("model")
+        self.model = tk.StringVar(value=saved_model if isinstance(saved_model, str) and saved_model in self.models else next(iter(self.models), "Кот"))
+        saved_mode = self.saved_settings.get("mode")
+        self.transport = tk.StringVar(value=saved_mode if saved_mode in (INTERNET, LOCAL) else INTERNET)
+        self.address = tk.StringVar(value=preferences.string(self.saved_settings, "address", "", 200))
+        self.code = tk.StringVar(value=preferences.string(self.saved_settings, "code", "", 512))
+        for variable in (self.nick, self.model, self.transport, self.address, self.code):
+            variable.trace_add("write", self.schedule_settings_save)
         self.status = tk.StringVar(value="Создайте комнату или вставьте приглашение друга.")
         box = ttk.Frame(root, padding=16)
         box.pack()
@@ -462,10 +480,30 @@ class App:
         for b in (self.create,self.join,self.leave,self.copy):
             b.pack(side="left",padx=(0,4))
         ttk.Label(box,textvariable=self.status,wraplength=460).grid(row=6,column=0,columnspan=3,sticky="w")
-        self.mode_changed()
+        self.mode_changed(clear_code=False)
         self.controls(False)
         root.update_idletasks()
         root.after(30,self.tick)
+
+    def schedule_settings_save(self, *_):
+        if self.settings_save_job is not None:
+            self.root.after_cancel(self.settings_save_job)
+        self.settings_save_job = self.root.after(350, self.save_settings)
+
+    def save_settings(self):
+        self.settings_save_job = None
+        data = dict(nick=self.nick.get(), model=self.model.get(), mode=self.transport.get(),
+                    address=self.address.get(), code=self.code.get(), opacity=self.opacity,
+                    scale=self.pet_scale, visible=self.pets_visible, game_mode=self.game_mode,
+                    drag_enabled=self.drag_enabled, positions=self.saved_positions)
+        try:
+            preferences.save(self.settings_path, data)
+        except OSError:
+            self.status.set("Не удалось сохранить настройки.")
+
+    def remember_position(self, key, x, y):
+        self.saved_positions[key] = [x, y]
+        self.schedule_settings_save()
 
     def register(self, path):
         from model_share import model_key
@@ -497,12 +535,13 @@ class App:
                 self.status.set(f"Ошибка модели: {exc}")
                 return
 
-    def mode_changed(self, event=None):
+    def mode_changed(self, event=None, *, clear_code=True):
         online = self.transport.get() == INTERNET
         for widget in (self.address_label, self.fields[1]):
             widget.grid_remove() if online else widget.grid()
         self.code_label.configure(text="Приглашение" if online else "Код комнаты")
-        self.code.set("")
+        if clear_code:
+            self.code.set("")
         self.status.set("Создайте комнату или вставьте приглашение друга." if online
                         else "Создайте комнату или введите адрес и код друга.")
 
@@ -578,6 +617,7 @@ class App:
 
     def open_room(self, hosting, saved=None):
         from network import Relay, Client
+        from diagnostics import event, error_details
         nick, model = self.nick.get().strip(), self.model.get()
         if model in self.models:
             model = self.identities[self.models[model]]
@@ -591,6 +631,7 @@ class App:
             return
         self.controls(True)
         self.status.set("Подключение…")
+        event("room_connect_requested", transport="internet" if online else "lan", host=hosting)
         self.generation += 1
         gen=self.generation
         saved = saved or {}
@@ -612,6 +653,7 @@ class App:
                     client=Client(host,port,key,nick,model,count=count)
                 self.pending.put((gen,relay,client,None,hosting))
             except Exception as exc:
+                event("room_connect_error", **error_details(exc))
                 if relay: relay.close()
                 self.pending.put((gen,None,None,str(exc),hosting))
         threading.Thread(target=start,daemon=True).start()
@@ -631,6 +673,7 @@ class App:
 
     def set_game_mode(self, enabled):
         self.game_mode = bool(enabled)
+        self.schedule_settings_save()
         for pet in self.pets.values():
             pet.set_game_mode(self.game_mode)
 
@@ -654,11 +697,13 @@ class App:
 
     def set_opacity(self, value):
         self.opacity = value
+        self.schedule_settings_save()
         for pet in self.pets.values():
             self.apply_pet_options(pet)
 
     def toggle_visible(self):
         self.pets_visible = not self.pets_visible
+        self.schedule_settings_save()
         for pet in self.pets.values():
             self.apply_pet_options(pet)
 
@@ -666,6 +711,7 @@ class App:
         if value == self.pet_scale:
             return
         self.pet_scale = value
+        self.schedule_settings_save()
         for uid, old in list(self.pets.items()):
             path, x, y = old.path, old.x, old.y
             old.close()
@@ -718,6 +764,15 @@ class App:
         C.windll.user32.SystemParametersInfoW(48, 0, C.byref(area), 0)
         for p in members:
             uid = p["id"]
+            position_key = getattr(self.pets.get(uid), "position_key", None)
+            if position_key is None:
+                base_key = preferences.position_key(p, self.client.id)
+                position_key = base_key
+                used_keys = {getattr(pet, "position_key", None) for pet in self.pets.values()}
+                suffix = 2
+                while position_key in used_keys:
+                    position_key = f"{base_key}-{suffix}"
+                    suffix += 1
             path = self.model_ids.get(p["model"])
             if not path and self.share and uid != self.client.id and p["model"] not in self.asset_errors:
                 self.share.want(uid, p["model"])
@@ -727,6 +782,14 @@ class App:
                 row, column = divmod(slot, columns)
                 x = max(area.left, area.right - WIDTH * (column + 1) - 8)
                 y = max(area.top, area.bottom - (HEIGHT + 28) * (row + 1))
+                saved_position = preferences.position(self.saved_positions, position_key)
+                if saved_position:
+                    metrics = C.windll.user32.GetSystemMetrics
+                    left, top = metrics(76), metrics(77)
+                    right, bottom = left + metrics(78), top + metrics(79)
+                    sx, sy = saved_position
+                    if left - WIDTH < sx < right and top - HEIGHT < sy < bottom:
+                        x, y = sx, sy
                 self.pets[uid] = Pet(self.root, path, x, y, self.show, self.renderer_for(path), self.pet_scale)
                 self.apply_pet_options(self.pets[uid])
                 self.slots[uid] = slot
@@ -735,6 +798,8 @@ class App:
                 previous.close()
                 self.pets[uid] = Pet(self.root, path, previous.x, previous.y, self.show, self.renderer_for(path), self.pet_scale)
                 self.apply_pet_options(self.pets[uid])
+            self.pets[uid].position_key = position_key
+            self.pets[uid].on_move = lambda x, y, key=position_key: self.remember_position(key, x, y)
             self.pets[uid].update(p)
 
     def clear(self):
@@ -840,7 +905,10 @@ class App:
                 try: typ,data=self.client.events.get_nowait()
                 except queue.Empty: break
                 if typ=='state': self.display(data)
-                elif typ=='error': self.disconnect(str(data))
+                elif typ=='error':
+                    from diagnostics import event
+                    event("room_network_error")
+                    self.disconnect(str(data))
             while self.share:
                 try:
                     kind, (key, value) = self.share.events.get_nowait()
@@ -855,10 +923,15 @@ class App:
                     self.asset_errors.add(key)
                     self.status.set(f"Модель друга: {value}")
         except Exception as exc:
+            from diagnostics import event, error_details
+            event("room_runtime_error", **error_details(exc))
             self.disconnect(str(exc))
         self.root.after(25,self.tick)
 
     def disconnect(self, message="Вы вышли из комнаты."):
+        from diagnostics import event
+        if self.client or self.relay:
+            event("room_disconnected", requested=message == "Вы вышли из комнаты.")
         self.save_click_count()
         self.generation+=1
         if self.raw: self.raw.close()
@@ -881,6 +954,10 @@ class App:
 
     def quit(self):
         self.disconnect()
+        if self.settings_save_job is not None:
+            self.root.after_cancel(self.settings_save_job)
+            self.settings_save_job = None
+        self.save_settings()
         if self.tray:
             self.tray.close()
         if self.desktop:

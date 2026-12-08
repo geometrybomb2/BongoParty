@@ -17,6 +17,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from network import ASSET_LIMIT, ROOM_LIMIT, _label
+from diagnostics import event, error_details
 
 BROKER = "test.mosquitto.org"
 PORT = 8886
@@ -121,6 +122,7 @@ class InternetClient:
         self._mqtt.on_subscribe = self._on_subscribe
         self._mqtt.on_message = self._on_message
         self._mqtt.on_disconnect = self._on_disconnect
+        event("internet_connect_start", host=self._is_host)
         try:
             self._mqtt.connect(BROKER, PORT, keepalive=20)
             self._mqtt.loop_start()
@@ -128,22 +130,29 @@ class InternetClient:
                 raise ConnectionError(self._failure or "Сервер интернет-комнат не ответил")
             threading.Thread(target=self._run, daemon=True).start()
             self._notify()
-        except BaseException:
+            event("internet_connect_ready", host=self._is_host)
+        except BaseException as error:
+            event("internet_connect_error", **error_details(error))
             self.close()
             raise
 
     def _on_connect(self, client, userdata, flags, reason, properties):
+        event("mqtt_connect", reason_code=getattr(reason, "value", None), rejected=reason.is_failure)
         if reason.is_failure:
             self._fail("Сервер интернет-комнат отклонил подключение")
         else:
             client.subscribe(self._topic, qos=0)
 
     def _on_subscribe(self, client, userdata, mid, reasons, properties):
+        event("mqtt_subscribe", reason_codes=[getattr(reason, "value", None) for reason in reasons])
         if any(reason.is_failure for reason in reasons):
             self._fail("Не удалось открыть интернет-комнату")
         self._ready.set()
 
     def _on_disconnect(self, client, userdata, flags, reason, properties):
+        event("mqtt_disconnect", reason_code=getattr(reason, "value", None), reason_name=str(reason)[:100],
+              from_server=getattr(flags, "is_disconnect_packet_from_server", None),
+              intentional=self._closed.is_set())
         if not self._closed.is_set():
             self._fail("Связь с сервером интернет-комнат прервалась")
 
@@ -160,6 +169,11 @@ class InternetClient:
     def _fail(self, text):
         with self._lock:
             if self._failure is None:
+                event("internet_failure", category={
+                    "Сервер интернет-комнат отклонил подключение": "broker_rejected",
+                    "Не удалось открыть интернет-комнату": "subscribe_failed",
+                    "Связь с сервером интернет-комнат прервалась": "broker_disconnected",
+                }.get(text, "other"))
                 self._failure = text
                 self._queue("error", text)
             self._ready.set()
@@ -249,12 +263,14 @@ class InternetClient:
             if previous:
                 del self._peers[uid]
                 self._retired[uid] = (seq, time.monotonic())
+                event("internet_peer_left", remaining_peers=len(self._peers))
                 self._notify()
             return
         if previous is None and len(self._peers) >= MAX_PLAYERS - 1:
             return
         self._peers[uid] = (player, public, seq, time.monotonic())
         if previous is None:
+            event("internet_peer_joined", peers=len(self._peers))
             self._dirty = True
         if previous is None or player != previous[0]:
             self._notify()
@@ -267,6 +283,8 @@ class InternetClient:
                 now = time.monotonic()
                 for uid, data in list(self._peers.items()):
                     if now - data[3] > PEER_TIMEOUT:
+                        event("internet_peer_timeout", elapsed_seconds=round(now - data[3], 1),
+                              remaining_peers=len(self._peers) - 1)
                         del self._peers[uid]
                         self._retired[uid] = (data[2], now)
                         self._notify()
@@ -303,6 +321,7 @@ class InternetClient:
             if self._closed.is_set():
                 return
             self._closed.set()
+            event("internet_close", failed=self._failure is not None, peers=len(self._peers))
             if self._mqtt.is_connected() and not self._failure:
                 self._publish("leave")
             self._mqtt.disconnect()

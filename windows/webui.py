@@ -350,8 +350,25 @@ class DesktopUI:
         status = self.state()
         if command == "state":
             return status
+        if command == "preferences" and not status["busy"]:
+            for key, limit in (("nick", 48), ("address", 200), ("code", 512)):
+                value = data.get(key)
+                if isinstance(value, str) and len(value) <= limit:
+                    getattr(app, key).set(value)
+            if data.get("mode") in status["modes"]:
+                app.transport.set(data["mode"])
+            model = data.get("model")
+            if isinstance(model, str) and model in app.models:
+                app.model.set(model)
+            return self.state()
         if command == "autostart":
             set_autostart(data.get("enabled") is True)
+            return self.state()
+        if command == "logs-folder":
+            from diagnostics import log_directory
+            folder = log_directory()
+            folder.mkdir(parents=True, exist_ok=True)
+            os.startfile(str(folder))
             return self.state()
         if command in ("models-folder", "import-folder"):
             root = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
