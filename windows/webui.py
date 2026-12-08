@@ -58,8 +58,10 @@ def set_autostart(enabled):
     if appimage:
         command = [appimage]
     else:
-        script = Path(__file__).resolve().parents[1] / "linux" / "bongoparty.py"
-        command = [sys.executable, str(script)]
+        root = Path(__file__).resolve().parents[1]
+        launcher = root / "run.sh"
+        command = (["/bin/sh", str(launcher)] if launcher.is_file()
+                   else [sys.executable, str(root / "linux" / "bongoparty.py")])
     if any("\n" in arg or "\r" in arg for arg in command):
         raise ValueError("Путь к программе содержит недопустимые символы.")
     def desktop_quote(arg):
