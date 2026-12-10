@@ -24,6 +24,13 @@ try:
                                         {"Content-Type":"application/json","Origin":origin})
         return json.load(urllib.request.urlopen(request,timeout=10))
     state=api("state")
+    assert state['bubbleStyle'] == 'cream'
+    assert api('bubble-style', style='night')['bubbleStyle'] == 'night'
+    assert api('state')['bubbleStyle'] == 'night'
+    for name in ('cream', 'lavender', 'night'):
+        response = urllib.request.urlopen(url + 'bubbles/' + name + '.png', timeout=5)
+        assert response.headers.get_content_type() == 'image/png'
+        assert response.read(8) == b'\x89PNG\r\n\x1a\n'
     assert state["autostart"] is False
     assert api("autostart", enabled=True)["autostart"] is True
     assert api("autostart", enabled=False)["autostart"] is False

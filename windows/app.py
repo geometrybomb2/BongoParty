@@ -26,6 +26,43 @@ INTERNET = "Интернет"
 LOCAL = "Локальная сеть / VPN"
 
 
+def reset_layout(area, pets):
+    """Arrange scaled pets inside a monitor's work area, including their badges."""
+    x, bottom, row_height = area.right - 8, area.bottom - 8, 0
+    result = []
+    for pet in pets:
+        width = max(pet.width, 172)
+        height = pet.height + 28
+        if x != area.right - 8 and x - width < area.left:
+            x = area.right - 8
+            bottom -= row_height + 8
+            row_height = 0
+        left = max(area.left, x - width)
+        top = max(area.top, bottom - height)
+        result.append((left + max(0, (width - pet.width) // 2), top))
+        x = left - 8
+        row_height = max(row_height, height)
+    return result
+
+
+def cursor_monitor_work_area():
+    class MonitorInfo(C.Structure):
+        _fields_ = [("size", W.DWORD), ("monitor", W.RECT), ("work", W.RECT), ("flags", W.DWORD)]
+    user = C.windll.user32
+    user.MonitorFromPoint.argtypes = [W.POINT, W.DWORD]
+    user.MonitorFromPoint.restype = W.HANDLE
+    user.GetMonitorInfoW.argtypes = [W.HANDLE, C.POINTER(MonitorInfo)]
+    user.GetMonitorInfoW.restype = W.BOOL
+    point = W.POINT()
+    info = MonitorInfo()
+    info.size = C.sizeof(info)
+    if user.GetCursorPos(C.byref(point)) and user.GetMonitorInfoW(user.MonitorFromPoint(point, 2), C.byref(info)):
+        return info.work
+    area = W.RECT()
+    user.SystemParametersInfoW(48, 0, C.byref(area), 0)
+    return area
+
+
 class RawInput:
     """Count hardware presses without retaining key identities or typed text."""
     def __init__(self, root, tap):
@@ -268,7 +305,19 @@ class Pet:
         self.drag_enabled = True
         self.drag_origin = None
         self.on_move = None
+        self.on_chat = None
+        self.dragged = False
+        self.seen_chat = set()
+        self.chat_entries = []
         self.game_mode = False
+        self.hit = tk.Toplevel(root)
+        self.hit.overrideredirect(True)
+        self.hit.attributes('-topmost', True)
+        self.hit.attributes('-alpha', 0.01)
+        self.hit.configure(bg='#000000', cursor='fleur')
+        self.hit.bind('<ButtonPress-1>', self.start_drag)
+        self.hit.bind('<B1-Motion>', self.drag)
+        self.hit.bind('<ButtonRelease-1>', self.finish_drag)
         self.position_windows()
         self.count = None
         self.cursor = None
@@ -286,26 +335,50 @@ class Pet:
             self.placeholder()
 
     def position_windows(self):
-        self.win.geometry(f"172x30{self.x + (self.width - 172)//2:+d}{self.y+self.height-2:+d}")
+        self.place_window(self.win, 172, 30, self.x + (self.width - 172)//2, self.y+self.height-2)
+        self.place_window(self.hit, self.width, self.height, self.x, self.y)
+        for index, (_, window) in enumerate(self.chat_entries):
+            self.place_window(window, 250, 58, self.x + (self.width - 250)//2, self.y - 62 * (len(self.chat_entries) - index))
         if self.fallback:
-            self.fallback.geometry(f"{self.width}x{self.height}{self.x:+d}{self.y:+d}")
+            self.place_window(self.fallback, self.width, self.height, self.x, self.y)
+
+    @staticmethod
+    def place_window(window, width, height, x, y):
+        if x >= 0 and y >= 0:
+            window.geometry(f"{width}x{height}+{x}+{y}")
+            return
+        # Tk interprets negative offsets relative to the opposite screen edge.
+        window.geometry(f"{width}x{height}+0+0")
+        window.update_idletasks()
+        user = C.windll.user32
+        user.GetAncestor.argtypes = [W.HWND, W.UINT]
+        user.GetAncestor.restype = W.HWND
+        user.SetWindowPos.argtypes = [W.HWND, W.HWND, C.c_int, C.c_int, C.c_int, C.c_int, W.UINT]
+        user.SetWindowPos(user.GetAncestor(window.winfo_id(), 2), None, x, y, 0, 0, 0x0015)
 
     def start_drag(self, event):
-        if not self.game_mode and self.drag_enabled:
+        if not self.game_mode:
             self.drag_origin = event.x_root - self.x, event.y_root - self.y
+            self.drag_start = (self.x, self.y)
+            self.dragged = False
 
     def drag(self, event):
         if self.game_mode or not self.drag_enabled or self.drag_origin is None:
             return
         x, y = event.x_root - self.drag_origin[0], event.y_root - self.drag_origin[1]
-        if (x, y) != (self.x, self.y):
+        if abs(x - self.drag_start[0]) + abs(y - self.drag_start[1]) > 3:
+            self.dragged = True
+        if self.dragged and (x, y) != (self.x, self.y):
             self.x, self.y = x, y
             self.position_windows()
             self.render(f"position {x} {y}")
 
     def finish_drag(self, _event):
-        if self.drag_origin is not None and self.on_move:
-            self.on_move(self.x, self.y)
+        if self.drag_origin is not None:
+            if self.dragged and self.on_move:
+                self.on_move(self.x, self.y)
+            elif not self.dragged and self.on_chat:
+                self.on_chat()
         self.drag_origin = None
 
     def apply_click_through(self, window):
@@ -325,6 +398,7 @@ class Pet:
         self.game_mode = enabled
         self.drag_origin = None
         self.apply_click_through(self.win)
+        self.apply_click_through(self.hit)
         if self.fallback:
             self.apply_click_through(self.fallback)
 
@@ -360,6 +434,13 @@ class Pet:
                 self.placeholder()
 
     def update(self, info):
+        from network import chat_messages
+        for msg in chat_messages(info.get('chat')):
+            if msg['id'] not in self.seen_chat:
+                self.seen_chat.add(msg['id'])
+                age = time.time() - msg['time']
+                if -15 <= age < 15:
+                    self.add_bubble(msg['text'], 15 - max(0, age))
         if self.proc and self.proc.poll() is not None:
             if not self.renderer:
                 self.proc.stdin.close()
@@ -389,7 +470,42 @@ class Pet:
                 self.last = self.root.after(130, lambda: self.icon.configure(text="🐱"))
         self.count = info['count']
 
+    def add_bubble(self, text, duration=15):
+        bubble = tk.Toplevel(self.root)
+        bubble.overrideredirect(True)
+        bubble.attributes('-topmost', True)
+        import webui
+        background, color = webui.bubble_image_path()
+        bubble.attributes('-transparentcolor', '#010203')
+        label = tk.Label(bubble, text=text, wraplength=220, justify='center', bg='#010203', fg=color, font=('Segoe UI', 10), borderwidth=0)
+        from PIL import Image, ImageTk
+        if background.is_file():
+            try:
+                label.image = ImageTk.PhotoImage(Image.open(background).convert('RGBA').resize((250, 58)))
+                label.configure(image=label.image, compound='center')
+            except (OSError, ValueError):
+                pass
+        label.pack(fill='both', expand=True)
+        self.chat_entries.append((time.monotonic() + duration, bubble))
+        while len(self.chat_entries) > 3:
+            self.chat_entries.pop(0)[1].destroy()
+        self.position_windows()
+        self.root.after(max(1, int(duration * 1000)), lambda: self.expire_bubble(bubble))
+
+    def expire_bubble(self, bubble):
+        self.chat_entries = [(end, win) for end, win in self.chat_entries if win != bubble]
+        try:
+            if bubble.winfo_exists():
+                bubble.destroy()
+            if self.win.winfo_exists():
+                self.position_windows()
+        except tk.TclError:
+            pass
+
     def close(self):
+        for _, bubble in self.chat_entries:
+            bubble.destroy()
+        self.hit.destroy()
         if self.last:
             self.root.after_cancel(self.last)
         if self.renderer and self.path:
@@ -513,13 +629,10 @@ class App:
 
     def reset_positions(self):
         self.saved_positions.clear()
-        area = W.RECT()
-        C.windll.user32.SystemParametersInfoW(48, 0, C.byref(area), 0)
-        columns = max(1, (area.right - area.left - 8) // WIDTH)
-        for uid, pet in self.pets.items():
-            row, column = divmod(self.slots[uid], columns)
-            pet.x = max(area.left, area.right - WIDTH * (column + 1) - 8)
-            pet.y = max(area.top, area.bottom - (HEIGHT + 28) * (row + 1))
+        area = cursor_monitor_work_area()
+        ordered = sorted(self.pets.items(), key=lambda item: self.slots[item[0]])
+        for (_, pet), (x, y) in zip(ordered, reset_layout(area, [pet for _, pet in ordered])):
+            pet.x, pet.y = x, y
             pet.drag_origin = None
             pet.position_windows()
             pet.render(f"position {pet.x} {pet.y}")
@@ -709,12 +822,16 @@ class App:
             pet.fallback.attributes("-alpha", self.opacity / 100)
         if self.pets_visible:
             pet.win.deiconify()
+            pet.hit.deiconify()
             if pet.fallback:
                 pet.fallback.deiconify()
         else:
             pet.win.withdraw()
+            pet.hit.withdraw()
             if pet.fallback:
                 pet.fallback.withdraw()
+        for _, bubble in pet.chat_entries:
+            bubble.deiconify() if self.pets_visible else bubble.withdraw()
 
     def set_opacity(self, value):
         self.opacity = value
@@ -822,7 +939,19 @@ class App:
                 self.apply_pet_options(self.pets[uid])
             self.pets[uid].position_key = position_key
             self.pets[uid].on_move = lambda x, y, key=position_key: self.remember_position(key, x, y)
+            self.pets[uid].on_chat = self.ask_chat
             self.pets[uid].update(p)
+
+    def ask_chat(self):
+        if not self.client or self.game_mode:
+            return
+        from tkinter import simpledialog
+        text = simpledialog.askstring('BongoParty', 'Сообщение в комнату (до 180 символов):', parent=self.root)
+        if text is not None:
+            try:
+                self.client.chat(text)
+            except (ValueError, ConnectionError, queue.Full) as error:
+                self.status.set(str(error))
 
     def clear(self):
         for pet in self.pets.values(): pet.close()
@@ -897,6 +1026,7 @@ class App:
                 user.GetAncestor.restype = W.HWND
                 for pet in self.pets.values():
                     ensure_topmost(user.GetAncestor(pet.win.winfo_id(), 2))
+                    ensure_topmost(user.GetAncestor(pet.hit.winfo_id(), 2))
                     if pet.fallback:
                         ensure_topmost(user.GetAncestor(pet.fallback.winfo_id(), 2))
                 self.next_topmost = now + .25

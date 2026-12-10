@@ -41,6 +41,10 @@ function applyState(data, reset = false) {
   const transition = !first && state.busy !== data.busy;
   state = data;
   byId("autostart").checked = !!data.autostart;
+  byId("update-status").textContent = data.updateStatus || "";
+  byId("update-link").hidden = !data.updateAvailable;
+  document.querySelectorAll("[data-bubble]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.bubble === data.bubbleStyle)));
+  byId("bubble-custom").hidden = !data.hasCustomBubble;
   for (const id of ["model", "editor-model"]) updateOptions(byId(id), data.models);
   updateOptions(byId("mode"), data.modes);
   if (first || reset || transition) {
@@ -268,6 +272,18 @@ byId("pick").onclick = () => perform("pick", {model: byId("model").value});
 byId("models-folder").onclick = () => perform("models-folder", {}, false);
 byId("import-folder").onclick = () => perform("import-folder", {}, false);
 byId("logs-folder").onclick = () => perform("logs-folder", {}, false);
+byId("check-update").onclick = () => perform("check-update", {}, false);
+byId("update-link").onclick = () => perform("open-update", {}, false);
+byId("bubble-image").onchange = async event => {
+  const file = event.target.files[0];
+  if (!file) return;
+  if (file.size > 2 * 1024 * 1024) { byId("status").textContent = "Изображение не должно превышать 2 МБ"; return; }
+  const reader = new FileReader();
+  reader.onload = () => perform("bubble-image", {image: reader.result}, false);
+  reader.readAsDataURL(file);
+};
+document.querySelectorAll("[data-bubble]").forEach(button => button.onclick = () => perform("bubble-style", {style: button.dataset.bubble}, false));
+byId("bubble-custom").onclick = () => perform("bubble-style", {style: "custom"}, false);
 byId("leave").onclick = () => perform("leave");
 byId("resume").onclick = () => perform("resume");
 byId("close").onclick = () => perform("hide", {}, false);

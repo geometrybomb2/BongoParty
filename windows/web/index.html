@@ -26,6 +26,18 @@
       <div>
         <h2>Комната</h2>
         <p class="status" id="status" aria-live="polite">Загрузка…</p>
+        <div class="buttons"><button type="button" id="check-update">Проверить обновления</button><button type="button" id="update-link" hidden>Скачать обновление</button></div>
+        <p class="status" id="update-status"></p>
+        <div class="bubble-picker" role="group" aria-label="Вид пузырька чата">
+          <span>Вид пузырька чата</span>
+          <div class="bubble-choices">
+            <button type="button" data-bubble="cream"><span class="bubble-example"><img src="bubbles/cream.png" alt=""><span>Привет!</span></span><small>Сливочный</small></button>
+            <button type="button" data-bubble="lavender"><span class="bubble-example"><img src="bubbles/lavender.png" alt=""><span>Привет!</span></span><small>Лавандовый</small></button>
+            <button type="button" data-bubble="night"><span class="bubble-example night"><img src="bubbles/night.png" alt=""><span>Привет!</span></span><small>Ночной</small></button>
+          </div>
+          <label>Своя картинка<input id="bubble-image" type="file" accept="image/png,image/webp,image/jpeg"></label>
+          <button type="button" id="bubble-custom" hidden>Использовать свою картинку</button>
+        </div>
         <div class="fields">
           <label class="wide"><span>Запускать BongoParty при входе в систему</span><input id="autostart" type="checkbox"></label>
           <label>Имя<input id="nick" maxlength="48" autocomplete="off"></label>

@@ -87,6 +87,10 @@ class Surface:
         self.place()
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.picture = Gtk.Image()
+        self.bubbles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        box.pack_start(self.bubbles, False, False, 0)
+        self.seen_chat = set()
+        self.chat_entries = []
         self.label = Gtk.Label()
         self.label.set_ellipsize(3)
         self.label.set_max_width_chars(23)
@@ -97,10 +101,18 @@ class Surface:
         badge.connect("button-release-event", self.release)
         badge.connect("motion-notify-event", self.drag)
         badge.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK | Gdk.EventMask.POINTER_MOTION_MASK)
-        box.pack_start(self.picture, False, False, 0)
+        picture_hit = Gtk.EventBox()
+        picture_hit.set_visible_window(False)
+        picture_hit.add(self.picture)
+        picture_hit.connect('button-press-event', self.press)
+        picture_hit.connect('button-release-event', self.release)
+        picture_hit.connect('motion-notify-event', self.drag)
+        picture_hit.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK | Gdk.EventMask.POINTER_MOTION_MASK)
+        box.pack_start(picture_hit, False, False, 0)
         box.pack_start(badge, False, False, 0)
         self.window.add(box)
         self.drag_origin = None
+        self.dragged = False
         self.previous = None
         self.draw(Image.new("RGBA", SIZE))
         self.window.show_all()
@@ -114,14 +126,17 @@ class Surface:
         if event.button == 3:
             self.owner.open_settings()
             return True
-        if event.button == 1 and not self.owner.locked:
+        if event.button == 1:
             self.drag_origin = event.x, event.y, self.right, self.bottom
+            self.dragged = False
             return True
         return False
 
     def drag(self, _widget, event):
-        if self.drag_origin:
+        if self.drag_origin and not self.owner.locked:
             x, y, _, _ = self.drag_origin
+            if abs(x - event.x) + abs(y - event.y) > 3:
+                self.dragged = True
             self.right = max(0, round(self.right + x - event.x))
             self.bottom = max(0, round(self.bottom + y - event.y))
             self.place()
@@ -129,8 +144,34 @@ class Surface:
 
     def release(self, *_):
         if self.drag_origin is not None:
-            self.owner.remember_position(self.position_key, self.right, self.bottom)
+            if self.dragged:
+                self.owner.remember_position(self.position_key, self.right, self.bottom)
+            else:
+                self.owner.ask_chat()
         self.drag_origin = None
+
+    def update_chat(self, messages, now):
+        for msg in messages:
+            if msg['id'] not in self.seen_chat:
+                self.seen_chat.add(msg['id'])
+                age = time.time() - msg['time']
+                if -15 <= age < 15:
+                    label = Gtk.Label(label=msg['text'])
+                    label.set_line_wrap(True)
+                    label.set_max_width_chars(28)
+                    label.get_style_context().add_class('chat-bubble')
+                    background, color = webui.bubble_image_path()
+                    if background.is_file():
+                        provider = Gtk.CssProvider()
+                        provider.load_from_data(('.chat-bubble { background-color: transparent; color: ' + color + '; background-image: url("' + background.as_uri() + '"); background-size: 100% 100%; }').encode())
+                        label.get_style_context().add_provider(provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+                    self.bubbles.pack_start(label, False, False, 0)
+                    label.show()
+                    self.chat_entries.append((now + 15 - max(0, age), label))
+        while len(self.chat_entries) > 3:
+            self.chat_entries.pop(0)[1].destroy()
+        while self.chat_entries and self.chat_entries[0][0] <= now:
+            self.chat_entries.pop(0)[1].destroy()
 
     def options(self):
         self.window.set_visible(self.owner.visible)
@@ -150,6 +191,8 @@ class Surface:
 class Party(webui.DesktopUI):
     def __init__(self, settings):
         self.app = self
+        from update_check import Checker
+        self.updates = Checker()
         self.token = secrets.token_urlsafe(24)
         self.actions = queue.Queue(24)
         self.start_results = queue.Queue()
@@ -250,6 +293,25 @@ class Party(webui.DesktopUI):
         self.saved_positions[key] = [right, bottom]
         self.save_settings()
 
+    def ask_chat(self):
+        if not self.client or self.game_mode:
+            return
+        dialog = Gtk.Dialog(title='Сообщение в комнату', transient_for=self.settings_window, flags=0)
+        dialog.add_button('Отмена', Gtk.ResponseType.CANCEL)
+        dialog.add_button('Отправить', Gtk.ResponseType.OK)
+        entry = Gtk.Entry()
+        entry.set_max_length(180)
+        entry.set_activates_default(True)
+        dialog.set_default_response(Gtk.ResponseType.OK)
+        dialog.get_content_area().pack_start(entry, True, True, 10)
+        dialog.show_all()
+        if dialog.run() == Gtk.ResponseType.OK:
+            try:
+                self.client.chat(entry.get_text())
+            except (ValueError, ConnectionError, queue.Full) as error:
+                self.status = str(error)
+        dialog.destroy()
+
     def reset_positions(self):
         self.saved_positions.clear()
         screen = Gdk.Screen.get_default()
@@ -301,11 +363,26 @@ class Party(webui.DesktopUI):
                     busy=self.busy, connected=self.client is not None, count=len(self.pets),
                     savedRoom=bool(self.saved), maxPlayers=ROOM_LIMIT, linux=True, layeredOnly=not self.live_available,
                     visible=self.visible, opacity=self.opacity, scale=self.scale,
-                    locked=self.locked, gameMode=self.game_mode, autostart=webui.autostart_enabled())
+                    locked=self.locked, gameMode=self.game_mode, autostart=webui.autostart_enabled(),
+                    updateStatus=self.updates.message, updateAvailable=self.updates.available,
+                    bubbleStyle=webui.bubble_style(), hasCustomBubble=(DATA / 'bubble.png').is_file())
 
     def dispatch(self, data):
         action = data.get("action")
         if action == "state":
+            return self.state()
+        if action == "check-update":
+            self.updates.check()
+            return self.state()
+        if action == 'open-update':
+            from update_check import RELEASES
+            webui.webbrowser.open(RELEASES)
+            return self.state()
+        if action == 'bubble-image':
+            webui.save_bubble_image(data.get('image'))
+            return self.state()
+        if action == 'bubble-style':
+            webui.set_bubble_style(data.get('style'))
             return self.state()
         if action == "preferences" and not self.busy:
             for key, limit in (("nick", 48), ("address", 200), ("code", 512)):
@@ -483,6 +560,9 @@ class Party(webui.DesktopUI):
             raise
 
     def tick(self):
+        release = self.updates.poll()
+        if release:
+            self.offer_update(release)
         for _ in range(24):
             try:
                 message, reply = self.actions.get_nowait()
@@ -565,6 +645,19 @@ class Party(webui.DesktopUI):
             self.save_at = now + 1
         return GLib.SOURCE_CONTINUE
 
+    def offer_update(self, release):
+        dialog = Gtk.MessageDialog(transient_for=self.settings_window, modal=False,
+                                   message_type=Gtk.MessageType.INFO, buttons=Gtk.ButtonsType.YES_NO,
+                                   text='Доступно обновление BongoParty')
+        dialog.format_secondary_text(f'Доступна версия {release}. Открыть страницу загрузки?')
+        def response(window, result):
+            window.destroy()
+            if result == Gtk.ResponseType.YES:
+                from update_check import RELEASES
+                webui.webbrowser.open(RELEASES)
+        dialog.connect('response', response)
+        dialog.show_all()
+
     def update_pets(self, players, now):
         for uid in self.pets.keys() - {player["id"] for player in players}:
             self.pets.pop(uid)["surface"].window.destroy()
@@ -612,6 +705,7 @@ class Party(webui.DesktopUI):
                 pet["anim"] = None
                 self.status = f"Не удалось отобразить модель: {error}"
         surface = pet["surface"]
+        surface.update_chat(player.get('chat', []), now)
         surface.label.set_text(f'{player["nick"]}  ·  {player["count"]}')
         cursor = player.get("cursor", self.cursor)
         if pet.get("anim"):
@@ -660,7 +754,7 @@ def main():
             dialog.destroy()
         parser.exit(1, message + "\n")
     css = Gtk.CssProvider()
-    css.load_from_data(b"window { background-color: transparent; } .pet-badge { background: #fcf5e6; border-radius: 14px; color: #82583e; padding: 5px 12px; font-weight: bold; }")
+    css.load_from_data(b"window { background-color: transparent; } .pet-badge, .chat-bubble { background: #fcf5e6; border-radius: 14px; color: #82583e; padding: 5px 12px; font-weight: bold; } .chat-bubble { min-width: 180px; min-height: 36px; }")
     Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
     party = Party(options)
     print(party.url, flush=True)

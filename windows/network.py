@@ -5,6 +5,7 @@ import queue
 import secrets
 import socket
 import threading
+import time
 import uuid
 from diagnostics import event, error_details
 
@@ -42,6 +43,32 @@ def _label(value, limit):
 
 
 POSES = ("left", "right", "mouse2")
+
+
+def chat_text(value):
+    if not isinstance(value, str):
+        raise ValueError("Сообщение должно быть текстом")
+    value = ' '.join(value.split())
+    if not value or len(value) > 180 or not value.isprintable():
+        raise ValueError("Введите сообщение длиной до 180 символов")
+    return value
+
+
+def chat_messages(value):
+    if not isinstance(value, list):
+        return []
+    result = []
+    for msg in value[-3:]:
+        try:
+            if not isinstance(msg, dict) or not isinstance(msg.get('id'), str) or len(msg['id']) != 32:
+                continue
+            stamp = msg.get('time')
+            if type(stamp) not in (int, float) or not 0 <= stamp < 2**53:
+                continue
+            result.append(dict(id=msg['id'], text=chat_text(msg.get('text')), time=stamp))
+        except ValueError:
+            continue
+    return result
 
 
 def _cursor(value):
@@ -135,7 +162,7 @@ class Relay:
                 with self._lock:
                     if self._closed or len(self._peers) >= ROOM_LIMIT:
                         raise ValueError("В комнате нет свободных мест")
-                    _send(sock, {'id': uid})
+                    _send(sock, {'id': uid, 'chat': True})
                     mailbox = queue.Queue(maxsize=1)
                     assets = queue.Queue(maxsize=32)
                     self._peers[uid] = (user, mailbox, assets, sock)
@@ -153,7 +180,10 @@ class Relay:
                                 except queue.Full:
                                     pass
                             continue
-                        if "move" in msg:
+                        if "chat" in msg:
+                            text = chat_text(msg['chat'])
+                            user['chat'] = (user.get('chat', []) + [dict(id=uuid.uuid4().hex, text=text, time=time.time())])[-3:]
+                        elif "move" in msg:
                             user["cursor"] = _cursor(msg["move"])
                         elif msg.get("tap") in POSES:
                             user["count"] += 1
@@ -218,6 +248,7 @@ class Client:
             if 'id' not in hello:
                 raise ValueError(hello.get('error', 'Сервер отклонил подключение'))
             self.id = hello['id']
+            self.chat_supported = hello.get('chat') is True
             self._sock.settimeout(None)
         except Exception as exc:
             event("lan_handshake_error", **error_details(exc))
@@ -249,6 +280,7 @@ class Client:
                             _label(player.get(key), limit)
                         if 'cursor' in player:
                             player['cursor'] = _cursor(player['cursor'])
+                        player['chat'] = chat_messages(player.get('chat'))
                         if player.get('pose') not in ('idle', *POSES):
                             raise ValueError("Неизвестное движение")
                     with self._event_lock:
@@ -281,6 +313,14 @@ class Client:
                 self._outgoing.put_nowait({"move": _cursor((x, y))})
             except queue.Full:
                 pass
+
+    def chat(self, text):
+        text = chat_text(text)
+        if self._closed:
+            raise ConnectionError("Нет подключения к комнате")
+        if not self.chat_supported:
+            raise ValueError('Хозяину локальной комнаты нужно обновить BongoParty для чата')
+        self._outgoing.put_nowait({'chat': text})
 
     def send_asset(self, target, frame):
         if not self._closed:

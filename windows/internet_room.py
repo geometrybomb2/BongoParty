@@ -17,7 +17,7 @@ from cryptography.exceptions import InvalidSignature, InvalidTag
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from network import ASSET_LIMIT, ROOM_LIMIT, _label
+from network import ASSET_LIMIT, ROOM_LIMIT, _label, chat_text, chat_messages
 from diagnostics import event, error_details
 
 BROKER = "demo.elxmqtt.ru"
@@ -81,7 +81,7 @@ def _player(raw):
     toggles = raw.get("toggles", 0)
     toggles = toggles if type(toggles) is int and 0 <= toggles < 2**32 else 0
     return dict(id=uid, effects=mask, toggles=toggles, nick=_label(raw.get("nick"), 48), model=_label(raw.get("model"), 256),
-                count=count, pose=pose, cursor=cursor)
+                count=count, pose=pose, cursor=cursor, chat=chat_messages(raw.get('chat')))
 
 
 class InternetClient:
@@ -327,6 +327,15 @@ class InternetClient:
                 self._own["cursor"] = pos
                 self._dirty = True
                 self._notify()
+
+    def chat(self, text):
+        text = chat_text(text)
+        with self._lock:
+            if self._failure or self._closed.is_set():
+                raise ConnectionError("Нет подключения к комнате")
+            self._own['chat'] = (self._own.get('chat', []) + [dict(id=secrets.token_hex(16), text=text, time=time.time())])[-3:]
+            self._dirty = True
+            self._notify()
 
     def close(self):
         with self._lock:

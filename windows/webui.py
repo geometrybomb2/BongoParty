@@ -21,6 +21,52 @@ import webbrowser
 WEB = Path(__file__).with_name("web")
 DATA = Path(os.environ["LOCALAPPDATA"]) / "BongoCatParty"
 MAX_BODY = 18 * 1024 * 1024
+BUBBLE_STYLES = {'cream': '#6f4a35', 'lavender': '#5b3e78', 'night': '#f3efff', 'custom': '#654d42'}
+
+
+def bubble_style():
+    try:
+        value = json.loads((DATA / 'bubble-style.json').read_text('utf-8')).get('style')
+    except (OSError, ValueError, AttributeError):
+        value = 'custom' if (DATA / 'bubble.png').is_file() else 'cream'
+    return value if isinstance(value, str) and value in BUBBLE_STYLES else 'cream'
+
+
+def set_bubble_style(value):
+    if not isinstance(value, str) or value not in BUBBLE_STYLES or (value == 'custom' and not (DATA / 'bubble.png').is_file()):
+        raise ValueError('Выберите доступный стиль пузырька')
+    DATA.mkdir(parents=True, exist_ok=True)
+    (DATA / 'bubble-style.json').write_text(json.dumps({'style': value}), 'utf-8')
+
+
+def bubble_image_path():
+    style = bubble_style()
+    return ((DATA / 'bubble.png') if style == 'custom' else (WEB / 'bubbles' / (style + '.png'))), BUBBLE_STYLES[style]
+
+
+def save_bubble_image(value):
+    from io import BytesIO
+    from PIL import Image
+    path = DATA / 'bubble.png'
+    if value == '':
+        set_bubble_style('cream')
+        return
+    if not isinstance(value, str) or not value.startswith(('data:image/png;base64,', 'data:image/jpeg;base64,', 'data:image/webp;base64,')):
+        raise ValueError('Выберите PNG, JPEG или WebP')
+    try:
+        raw = base64.b64decode(value.split(',', 1)[1], validate=True)
+        if len(raw) > 2 * 1024 * 1024:
+            raise ValueError('Изображение не должно превышать 2 МБ')
+        image = Image.open(BytesIO(raw))
+        if image.width > 4096 or image.height > 4096 or image.width * image.height > 4_000_000:
+            raise ValueError('Изображение слишком большое')
+        image.load()
+        image.thumbnail((600, 300))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        image.convert('RGBA').save(path, 'PNG')
+        set_bubble_style('custom')
+    except (OSError, ValueError, base64.binascii.Error) as error:
+        raise ValueError('Не удалось открыть изображение пузырька') from error
 
 
 def autostart_enabled():
@@ -164,6 +210,8 @@ class BrowserProfile:
 class DesktopUI:
     def __init__(self, app):
         self.app = app
+        from update_check import Checker
+        self.updates = Checker()
         migrate_windows_autostart()
         self.root = app.root
         self.actions = queue.Queue(maxsize=24)
@@ -213,13 +261,14 @@ class DesktopUI:
 
             def do_GET(self):
                 names = {"": "index.html", "style.css": "style.css", "main.js": "main.js",
-                         "constructor.js": "constructor.js"}
+                         "constructor.js": "constructor.js", **{f'bubbles/{name}.png': f'bubbles/{name}.png' for name in ('cream', 'lavender', 'night')}}
                 relative = self.relative()
                 if relative not in names:
                     self.send_error(404)
                     return
                 path = WEB / names[relative]
-                self.answer(path.read_bytes(), (mimetypes.guess_type(path)[0] or "text/html") + "; charset=utf-8")
+                kind = mimetypes.guess_type(path)[0] or 'application/octet-stream'
+                self.answer(path.read_bytes(), kind + ('; charset=utf-8' if kind.startswith(('text/', 'application/javascript')) else ''))
 
             def do_POST(self):
                 if (self.relative() != "api" or self.headers.get("Origin") != ui.origin or
@@ -376,6 +425,12 @@ class DesktopUI:
     def poll(self):
         if self.closed:
             return
+        release = self.updates.poll()
+        if release:
+            from tkinter import messagebox
+            from update_check import RELEASES
+            if messagebox.askyesno('Обновление BongoParty', f'Доступна версия {release}. Открыть страницу загрузки?', parent=self.root):
+                webbrowser.open(RELEASES)
         self.poll_browser()
         for _ in range(8):
             try:
@@ -397,7 +452,9 @@ class DesktopUI:
                     address=app.address.get(), code=app.code.get(), status=app.status.get(),
                     busy=str(app.leave.cget("state")) == "normal", connected=app.client is not None,
                     count=len(app.pets), savedRoom=bool(app.saved_room), maxPlayers=ROOM_LIMIT,
-                    autostart=autostart_enabled())
+                    autostart=autostart_enabled(), updateStatus=self.updates.message,
+                    updateAvailable=self.updates.available, bubbleStyle=bubble_style(),
+                    hasCustomBubble=(DATA / 'bubble.png').is_file())
 
     def dispatch(self, data):
         app = self.app
@@ -405,6 +462,19 @@ class DesktopUI:
         status = self.state()
         if command == "state":
             return status
+        if command == "check-update":
+            self.updates.check()
+            return self.state()
+        if command == 'open-update':
+            from update_check import RELEASES
+            webbrowser.open(RELEASES)
+            return self.state()
+        if command == 'bubble-image':
+            save_bubble_image(data.get('image'))
+            return self.state()
+        if command == 'bubble-style':
+            set_bubble_style(data.get('style'))
+            return self.state()
         if command == "preferences" and not status["busy"]:
             for key, limit in (("nick", 48), ("address", 200), ("code", 512)):
                 value = data.get(key)
