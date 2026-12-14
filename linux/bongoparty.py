@@ -19,6 +19,11 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 gi.require_version("GtkLayerShell", "0.1")
 from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, GtkLayerShell
+
+try:
+    Gtk.Window.set_default_icon_from_file(str(Path(__file__).with_name("bongoparty.png")))
+except (GLib.Error, OSError):
+    pass
 from PIL import Image
 
 SOURCE = Path(__file__).resolve().parents[1]
@@ -217,6 +222,7 @@ class Party(webui.DesktopUI):
             self.saved = {}
         self.settings_path = DATA / "settings.json"
         self.saved_settings = preferences.load(self.settings_path)
+        self.hidden_models = set(self.saved_settings.get("hidden_models", []))
         positions = self.saved_settings.get("positions")
         self.saved_positions = positions if isinstance(positions, dict) else {}
         self.nick = preferences.string(self.saved_settings, "nick",
@@ -237,17 +243,17 @@ class Party(webui.DesktopUI):
                 directory.mkdir(parents=True, exist_ok=True)
             for path in sorted(directory.rglob("*.model3.json")):
                 try:
-                    if read_document(path) or self.live_available:
+                    if str(path.resolve()) not in self.hidden_models and (read_document(path) or self.live_available):
                         self.select_model(path)
                 except (ValueError, KeyError, TypeError, OSError):
                     continue
         for path in read_json(DATA/"imports.json", []):
             try:
-                if isinstance(path, str) and (self.live_available or read_document(path)):
+                if isinstance(path, str) and str(Path(path).resolve()) not in self.hidden_models and (self.live_available or read_document(path)):
                     self.select_model(Path(path))
             except (OSError, ValueError, TypeError, KeyError):
                 continue
-        self.model = next((name for name in self.models if name.startswith("JaneDoe — конструктор")), next(iter(self.models)))
+        self.model = next((name for name in self.models if name.startswith("JaneDoe — конструктор")), next(iter(self.models), ""))
         saved_model = self.saved_settings.get("model")
         if isinstance(saved_model, str) and saved_model in self.models:
             self.model = saved_model
@@ -283,7 +289,7 @@ class Party(webui.DesktopUI):
         data = dict(nick=self.nick, model=self.model, mode=self.mode, address=self.address,
                     code=self.code, visible=self.visible, locked=self.locked,
                     game_mode=self.game_mode, opacity=self.opacity, scale=self.scale,
-                    positions=self.saved_positions)
+                    positions=self.saved_positions, hidden_models=sorted(self.hidden_models))
         try:
             preferences.save(self.settings_path, data)
         except OSError:
@@ -327,6 +333,7 @@ class Party(webui.DesktopUI):
         self.save_settings()
 
     def select_model(self, path):
+        self.hidden_models.discard(str(path.resolve()))
         key = model_key(path)
         name = f'{path.name.removesuffix(".model3.json")} · {key[:8]}'
         self.models[name] = path
@@ -384,6 +391,32 @@ class Party(webui.DesktopUI):
         if action == 'bubble-style':
             webui.set_bubble_style(data.get('style'))
             return self.state()
+        if action == 'reset-positions':
+            self.reset_positions()
+            return self.state()
+        if action == "import-package":
+            if self.busy: raise ValueError("Выйдите из комнаты перед импортом.")
+            from model_import import import_package
+            path = import_package(data, DATA / "imports")
+            if not self.live_available and not read_document(path):
+                raise ValueError("Для Live2D установите дополнение; модели конструктора поддерживаются.")
+            self.select_model(path)
+            imports = read_json(DATA / "imports.json", [])
+            save_json(DATA / "imports.json", sorted({*imports, str(path)}))
+            self.save_settings()
+            return self.state()
+        if action == "remove-model":
+            if self.busy:
+                raise ValueError("Выйдите из комнаты перед удалением модели.")
+            name = data.get("model")
+            if not isinstance(name, str) or name not in self.models:
+                raise ValueError("Модель не найдена.")
+            self.hidden_models.add(str(self.models[name].resolve()))
+            del self.models[name]
+            if self.model == name:
+                self.model = next(iter(self.models), "")
+            self.save_settings()
+            return self.state()
         if action == "preferences" and not self.busy:
             for key, limit in (("nick", 48), ("address", 200), ("code", 512)):
                 value = data.get(key)
@@ -415,11 +448,11 @@ class Party(webui.DesktopUI):
         if action == "quit":
             GLib.idle_add(Gtk.main_quit)
         elif action == "desktop-options":
-            self.visible = data.get("visible") is not False
-            self.locked = data.get("locked") is True
-            self.game_mode = data.get("gameMode") is True
-            self.opacity = min(100, max(10, int(data.get("opacity", 100))))
-            self.scale = min(200, max(50, int(data.get("scale", 100))))
+            if 'visible' in data: self.visible = data['visible'] is not False
+            if 'locked' in data: self.locked = data['locked'] is True
+            if 'gameMode' in data: self.game_mode = data['gameMode'] is True
+            if 'opacity' in data: self.opacity = min(100, max(10, int(data['opacity'])))
+            if 'scale' in data: self.scale = min(200, max(50, int(data['scale'])))
             self.save_settings()
             for pet in self.pets.values():
                 pet["surface"].options()
@@ -452,7 +485,7 @@ class Party(webui.DesktopUI):
                     self.preview_cache[path] = png_uri(image)
                 return {"image": self.preview_cache[path]}
             if action == "pet-save":
-                self.write_pet(data.get("name"), data.get("layers"))
+                self.write_pet(data.get("name"), data.get("layers"), data.get("afk"))
             if action in ("host", "join", "resume"):
                 request = self.saved if action == "resume" else data
                 self.start_room(action != "join", request)
@@ -677,11 +710,13 @@ class Party(webui.DesktopUI):
             if pet.get("count") != player["count"]:
                 if "count" in pet:
                     pet["press_until"] = now + .16
+                    if pet.get("anim"): pet["anim"].activity(now)
                 mask = player.get("effects", 0)
                 if pet.get("anim") and type(mask) is int and 0 <= mask < 2**32:
                     pet["anim"].activate(mask, now)
             if pet.get("player", {}).get("cursor") != player.get("cursor"):
                 pet["move_until"] = now + .3
+                if pet.get("anim"): pet["anim"].activity(now)
             pet.update(player=player, count=player["count"])
             if player["model"] not in self.by_key:
                 self.share.want(uid, player["model"])

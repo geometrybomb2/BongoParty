@@ -460,6 +460,8 @@ class Pet:
             self.cursor = cursor
         if self.count is not None and info['count'] != self.count and info['pose'] in ('left','right','mouse2'):
             self.render(info["pose"])
+            if self.renderer and self.path:
+                self.renderer.send("command", self.renderer_id, ["activity"])
             mask = info.get("effects", 0)
             if self.renderer and self.path and type(mask) is int and 0 < mask < 2**32:
                 self.renderer.send("command", self.renderer_id, ["effects", mask])
@@ -554,7 +556,10 @@ class App:
         self.models = {}
         self.model_ids = {}
         self.identities = {}
+        self.hidden_models = set(self.saved_settings.get("hidden_models", []))
         for path in model_paths():
+            if str(path.resolve()) in self.hidden_models:
+                continue
             try:
                 self.register(path)
             except (OSError, ValueError, TypeError, KeyError, AttributeError):
@@ -617,7 +622,7 @@ class App:
         data = dict(nick=self.nick.get(), model=self.model.get(), mode=self.transport.get(),
                     address=self.address.get(), code=self.code.get(), opacity=self.opacity,
                     scale=self.pet_scale, visible=self.pets_visible, game_mode=self.game_mode,
-                    drag_enabled=self.drag_enabled, positions=self.saved_positions)
+                    drag_enabled=self.drag_enabled, positions=self.saved_positions, hidden_models=sorted(self.hidden_models))
         try:
             preferences.save(self.settings_path, data)
         except OSError:
@@ -649,6 +654,7 @@ class App:
         return key
 
     def select_model(self, path):
+        self.hidden_models.discard(str(path.resolve()))
         key = self.register(path)
         try:
             LIBRARY.parent.mkdir(parents=True, exist_ok=True)

@@ -54,7 +54,14 @@ def validate(document):
             bend=number(layer.get('bend', 0), -1, 1, 'изгиб'),
             sensitivity=number(layer.get('sensitivity', 1), 0, 3, 'чувствительность'),
             duration=number(layer.get('duration', .2), .03, 5, 'длительность')))
-    return {'version': 1, 'layers': result}
+    afk = document.get('afk')
+    if afk is not None:
+        if not isinstance(afk, dict) or not isinstance(afk.get('frames'), list) or not 1 <= len(afk['frames']) <= 24:
+            raise ValueError('Добавьте от 1 до 24 кадров АФК')
+        if any(not isinstance(f, str) or not LAYER_FILE.fullmatch(f) for f in afk['frames']):
+            raise ValueError('Некорректный кадр АФК')
+        afk = dict(frames=afk['frames'], interval=number(afk.get('interval', .5), .05, 60, 'скорость АФК'), enabled=afk.get('enabled', True) is True)
+    return {'version': 1, 'layers': result, 'afk': afk}
 
 
 def matching(layer, kind, code):
@@ -97,6 +104,12 @@ def load_images(model_path, document):
                     if max(image.size) > 1024:
                         raise ValueError('Изображение слоя слишком большое')
                     images[name] = image.convert('RGBA')
+    for name in (validate(document).get('afk') or {}).get('frames', []):
+        if name not in images:
+            with Image.open(image_path(model_path, name), formats=('PNG',)) as image:
+                if max(image.size) > 1024:
+                    raise ValueError('Изображение кадра АФК слишком большое')
+                images[name] = image.convert('RGBA')
     return images
 
 
@@ -112,8 +125,13 @@ class LayerState:
         self.next_blink = now + self.random_delay()
         self.blink_end = 0.0
         self.scaled_images = {}
+        self.last_activity = now
+
+    def activity(self, now):
+        self.last_activity = now
 
     def event(self, kind, code, now):
+        self.activity(now)
         if kind not in ('key', 'mouse') or not isinstance(code, str):
             return
         for index, layer in enumerate(self.document['layers']):
@@ -124,6 +142,7 @@ class LayerState:
                 self.until[index] = now + layer['duration']
 
     def activate(self, mask, now):
+        self.activity(now)
         for index, layer in enumerate(self.document['layers']):
             if mask & (1 << index) and layer['trigger'] in ('key', 'mouse'):
                 self.started[index] = now
@@ -141,6 +160,14 @@ class LayerState:
     def render(self, images, size, now, cursor=(0, 0)):
         self.update_blink(now)
         canvas = Image.new('RGBA', size)
+        afk = self.document.get('afk')
+        if afk and afk['enabled'] and now - self.last_activity >= 900:
+            index = int((now - self.last_activity - 900) / afk['interval']) % len(afk['frames'])
+            frame = images[afk['frames'][index]]
+            scale = min(size[0] / frame.width, size[1] / frame.height)
+            resized = frame.resize((max(1, round(frame.width * scale)), max(1, round(frame.height * scale))), Image.Resampling.LANCZOS)
+            canvas.alpha_composite(resized, ((size[0]-resized.width)//2, (size[1]-resized.height)//2))
+            return canvas
         for index, layer in enumerate(self.document['layers']):
             active = (bool(self.toggles & (1 << index)) if layer['mode'] == 'toggle'
                       else now < self.blink_end if layer['trigger'] == 'blink'

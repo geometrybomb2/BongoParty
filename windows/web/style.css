@@ -83,3 +83,93 @@ input[type=range] { width: 100%; accent-color: var(--accent); margin: 5px 0 }
 #pet-layers .fields { margin-top:10px }
 #pet-layers input[type=file] { min-width:0; width:100%; font-size:12px }
 @media(max-width:720px) { .constructor-grid { grid-template-columns:1fr } .constructor-stage { position:static } }
+
+/* Room and settings follow the desktop mockup; the editor keeps its layout. */
+body { background: radial-gradient(70% 55% at 82% 0%, #38213d, transparent 75%), #141219 }
+.masthead { background: #17141c; border-bottom-color: #3d293c }
+.mark { background: linear-gradient(140deg, #f8b8d7, #bd69cf); box-shadow: 0 3px 14px #bd69cf45 }
+.tabs button[aria-selected="true"] { color: #ffd1ed; background: #ee91cb26; border-color: #ee91cb55 }
+.room, .settings { background: #1c1820; border-color: #4a3549; box-shadow: 0 20px 50px #09070db5 }
+.room { grid-template-columns: minmax(0, 1fr) minmax(250px, .9fr) }
+.room h2, .settings h2 { color: #fff3fa }
+.room .primary { background: #ec91c4; border-color: #ec91c4; color: #351329 }
+.room .primary:hover { background: #ffa9d7 }
+.room-canvas { border-color: #513653; box-shadow: inset 0 0 28px #e58bdb12 }
+.model-tiles { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; max-height:220px; overflow:auto }
+.model-tile { min-width:0; padding:6px; white-space:normal; background:#28212b; font-size:12px; overflow:hidden }
+.model-tile[aria-pressed="true"] { border-color:#d579d4; box-shadow:0 0 0 1px #d579d4,0 0 18px #d579d42b }
+.model-tile img { width:100%; height:58px; object-fit:contain; display:block }
+.model-tile img:not([src]) { background:radial-gradient(circle,#6a476e66,transparent 65%) }
+.model-tile span { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.settings { display:block; max-width:860px; margin:auto }
+.settings-heading { display:flex; align-items:start; justify-content:space-between; gap:16px }
+.settings-heading p { margin-top:4px; font-size:13px }
+.update-line { display:flex; gap:10px; align-items:center; min-height:28px; color:var(--muted); font-size:12px }
+.settings-list { display:grid; gap:8px; margin-top:12px }
+.setting-row, .setting-range { padding:12px 14px; border:1px solid #3d303e; border-radius:12px; background:#28212b }
+.setting-row { display:flex; justify-content:space-between; align-items:center; gap:16px; cursor:pointer }
+.setting-row strong { display:block; color:#f8edf7; font-size:14px }
+.setting-row small { display:block; color:#bdaebd; margin-top:2px }
+.setting-row input[type=checkbox] { width:38px; height:21px; accent-color:#e88ec4; flex:none }
+.setting-range > span { display:flex; justify-content:space-between; color:#f8edf7 }
+.setting-range output { color:#e7a5d9 }
+.settings-section { border-top:1px solid #403040; margin-top:22px; padding-top:18px }
+.settings-section h3 { margin:0; font-size:15px; color:#f9e9f4 }
+@media(max-width:720px) { .room { grid-template-columns:1fr } .settings-heading { flex-wrap:wrap } }
+
+/* Pet cards and room controls */
+.visually-hidden { position:absolute !important; width:1px !important; height:1px !important; padding:0 !important; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0 !important }
+.room-actions { display:flex; align-items:end; gap:8px }
+.model-label { margin-bottom:-14px }
+.model-tile { position:relative; padding:0; overflow:visible; border:0; background:transparent }
+.model-select { width:100%; height:100%; min-height:104px; padding:6px; white-space:normal; background:#28212b; font-size:12px; overflow:hidden }
+.model-select[aria-pressed="true"] { border-color:#d579d4; box-shadow:0 0 0 1px #d579d4 }
+.model-remove { position:absolute; top:4px; right:4px; padding:0; width:24px; height:24px; line-height:20px; font-size:20px; color:#ffb3bb; background:#572c38; border:0; border-radius:6px }
+.model-add { min-height:104px; color:#e6acf6; font-size:40px; background:#28212b }
+
+.connection-choice > span { color:var(--muted); font-size:13px }
+.mode-options { display:flex; gap:16px; margin-top:10px }
+.mode-options label { display:flex; align-items:center; gap:6px; cursor:pointer }
+.mode-options input[type=radio] { width:auto; accent-color:#d579d4 }
+
+.brand img.mark { object-fit:cover; background:transparent }
+
+.mode-options { display:flex; gap:0; width:max-content; background:#28252b; border-radius:9px; padding:3px; margin-top:5px }
+.mode-options label { position:relative; display:block; min-width:58px; text-align:center; padding:5px 9px; border-radius:7px; color:#bdb2c0; transition:background .18s,color .18s; cursor:pointer }
+.mode-options label:has(input:checked) { color:#fff; background:#4d414e }
+.mode-options input[type=radio] { position:absolute; opacity:0; width:1px; height:1px }
+.mode-options label:has(input:focus-visible) { outline:2px solid var(--accent) }
+dialog { color:var(--ink); background:var(--panel); border:1px solid var(--border); border-radius:18px; padding:24px; max-width:90vw }
+dialog::backdrop { background:#09070dcc }
+dialog p { margin-top:8px }
+
+/* Constructor layout */
+main:has(#editor:not([hidden])) { width:min(97%, 1600px); }
+.editor:has(#constructor:not([hidden])) { display:block; }
+.constructor-heading { display:flex; align-items:start; justify-content:space-between; gap:20px; margin:18px 0 22px }
+.constructor-heading h2 { font-size:30px }
+.constructor-heading p { margin-top:5px }
+.constructor-heading .buttons { margin:0; max-width:400px }
+.constructor-grid { grid-template-columns:minmax(260px,1.35fr) minmax(240px,.95fr) minmax(250px,1fr); gap:22px }
+.constructor-grid h3 { margin:0 0 12px; font-size:21px }
+.constructor-stage { position:static }
+.constructor-stage .status { min-height:0; margin-bottom:12px }
+#pet-layers details { background:#302633; border-color:#67475f; padding:14px; }
+#pet-layers summary { font-size:16px; }
+.afk-settings { min-width:0; margin:0; padding:22px; background:#28212b; border:1px solid #67475f; border-radius:20px; }
+.afk-settings legend { padding:0 7px; color:#fff3fa; font-size:22px; font-weight:700 }
+.afk-settings > p { margin:10px 0 14px }
+.afk-settings > label:not(.afk-picker) { margin:15px 0 }
+.afk-enable { display:flex; justify-content:space-between; align-items:center; font-size:15px }
+.afk-enable input { width:38px; height:20px; accent-color:#e88ec4 }
+.afk-frames { display:contents }
+.afk-frame, .afk-picker { position:relative; display:inline-flex; vertical-align:top; width:72px; height:72px; margin:0 6px 6px 0; border-radius:12px; background:#49374b; align-items:center; justify-content:center; overflow:hidden }
+.afk-frame img { width:100%; height:100%; object-fit:contain }
+.afk-frame button { position:absolute; right:2px; top:2px; width:20px; height:20px; padding:0; line-height:18px; color:#ffb3bb; background:#572c38; border:0 }
+.afk-picker { color:#efaad7; font-size:35px; cursor:pointer }
+.afk-count { font-size:12px }
+@media(max-width:1050px) { .constructor-grid { grid-template-columns:minmax(260px,1fr) minmax(250px,1fr) } #afk-column { grid-column:2 } }
+@media(max-width:720px) { .constructor-heading { flex-wrap:wrap } .constructor-grid { grid-template-columns:1fr } #afk-column { grid-column:auto } }
+
+.afk-delay { display:grid; gap:5px; margin:15px 0; color:var(--muted); font-size:13px }
+.afk-delay strong { color:var(--ink); font-size:15px; font-weight:500 }

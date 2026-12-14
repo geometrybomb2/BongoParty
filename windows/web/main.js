@@ -2,6 +2,7 @@
 const byId = id => document.getElementById(id);
 const room = byId("room");
 const editor = byId("editor");
+const settings = byId("settings");
 const canvas = byId("canvas");
 const roomPet = byId("room-pet");
 const saveStatus = byId("save-status");
@@ -55,24 +56,25 @@ function applyState(data, reset = false) {
     if (data.mode === data.modes[1]) byId("address").value = data.address;
   }
   for (const id of [...editable, "host", "join", "pick", "editor-tab"]) byId(id).disabled = data.busy || pending;
+  for (const id of ["host", "join"]) byId(id).disabled ||= !data.models.length;
   if (data.connected && data.mode === data.modes[1]) byId("address").disabled = false;
   byId("invite").hidden = !data.connected;
   byId("leave").hidden = !data.busy;
-  byId("resume").hidden = !data.savedRoom || data.busy;
+  byId("resume").hidden = true;
   byId("connection").classList.toggle("active", data.connected);
   byId("connection").lastElementChild.textContent = data.connected ? `В комнате · ${data.count} из ${data.maxPlayers}` : "Вне комнаты";
   if (byId("status").textContent !== data.status) byId("status").textContent = data.status;
+  for (const [id, value] of [['visible', data.visible !== false], ['game', !!data.gameMode], ['locked', !!data.locked]])
+    byId('linux-' + id).checked = value;
+  for (const [id, value] of [['opacity', data.opacity ?? 100], ['scale', data.scale ?? 100]])
+    if (document.activeElement !== byId('linux-' + id)) byId('linux-' + id).value = value;
+  byId("scale-value").textContent = `${byId("linux-scale").value}%`;
+  byId("opacity-value").textContent = `${byId("linux-opacity").value}%`;
+  renderModelTiles(data);
   if (data.linux) {
     byId("pick").hidden = data.layeredOnly;
     byId("close").hidden = true;
-    byId("linux-desktop").hidden = false;
-    if (first) {
-      byId("linux-visible").checked = data.visible;
-      byId("linux-game").checked = data.gameMode;
-      byId("linux-locked").checked = data.locked;
-      byId("linux-opacity").value = data.opacity;
-      byId("linux-scale").value = data.scale;
-    }
+    byId("linux-quit").hidden = false;
   }
   modeFields();
   if (!editor.hidden && data.busy) showSection(false);
@@ -81,20 +83,23 @@ function applyState(data, reset = false) {
 
 function modeFields() {
   const local = byId("mode").selectedIndex === 1;
+  document.querySelectorAll("[name=room-mode]").forEach(radio => { radio.checked = Number(radio.value) === byId("mode").selectedIndex; radio.disabled = !!state?.busy || pending; });
   byId("address-row").hidden = !local;
-  byId("invite-row").classList.toggle("wide", !local);
+
   byId("invite-label").textContent = local ? "Код комнаты" : "Приглашение";
   byId("code").placeholder = local ? "Введите код" : "Вставьте приглашение друга";
 }
 
 function showSection(insideEditor) {
   if (insideEditor && state?.busy) return;
-  if (!insideEditor) {
+  if (!insideEditor && !editor.hidden) {
     byId("model").value = byId("editor-model").value || byId("model").value;
     preview(byId("model").value);
   }
   room.hidden = insideEditor;
   editor.hidden = !insideEditor;
+  settings.hidden = true;
+  byId("settings-tab").setAttribute("aria-selected", "false");
   byId("room-tab").setAttribute("aria-selected", String(!insideEditor));
   byId("editor-tab").setAttribute("aria-selected", String(insideEditor));
   if (insideEditor) {
@@ -102,6 +107,63 @@ function showSection(insideEditor) {
     if (editorKey !== byId("editor-model").value) openEditor();
   }
 }
+
+function renderModelTiles(data) {
+  const container = byId('model-tiles');
+  const signature = JSON.stringify([data.models, byId('model').value, data.busy, pending]);
+  if (container.dataset.signature === signature) return;
+  container.dataset.signature = signature;
+  const tiles = data.models.map(name => {
+    const tile = document.createElement('div'); tile.className = 'model-tile';
+    const button = document.createElement('button'); button.type = 'button'; button.className = 'model-select';
+    button.disabled = data.busy || pending;
+    button.setAttribute('aria-pressed', String(name === byId('model').value));
+    const img = document.createElement('img'); img.alt = '';
+    if (savedPreviews.has(name)) img.src = savedPreviews.get(name);
+    const label = document.createElement('span'); label.textContent = name.split(' · ')[0];
+    button.append(img, label);
+    button.onclick = () => { byId('model').value = name; byId('model').dispatchEvent(new Event('change', {bubbles:true})); renderModelTiles(state); };
+    const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'model-remove';
+    remove.textContent = '×'; remove.disabled = data.busy || pending;
+    remove.setAttribute('aria-label', `Удалить ${label.textContent}`);
+    remove.onclick = async () => {
+      if (!window.confirm(`Удалить «${label.textContent}» из списка моделей? Файлы останутся на диске.`)) return;
+      clearTimeout(preferencesTimer);
+      const result = await perform('remove-model', {model:name});
+      if (result?.models) { savedPreviews.delete(name); previewKey = ''; if (!result.models.length) showPicture(''); }
+    };
+    tile.append(button, remove); return tile;
+  });
+  const add = document.createElement('button'); add.type = 'button'; add.className = 'model-add';
+  add.textContent = '+'; add.setAttribute('aria-label', 'Добавить модель'); add.disabled = data.busy || pending;
+  add.onclick = () => byId('import-dialog').showModal();
+  container.replaceChildren(...tiles, add);
+}
+
+let tilePreviewIndex = 0;
+const tilePreviewAttempts = new Map();
+let tileModelsSignature = '';
+async function loadTilePreviews() {
+  if (state && !state.busy && !room.hidden && !pending) {
+    const signature = JSON.stringify(state.models);
+    if (signature !== tileModelsSignature) { tileModelsSignature = signature; tilePreviewAttempts.clear(); }
+    const remaining = state.models.filter(name => !savedPreviews.has(name) && (tilePreviewAttempts.get(name) || 0) < 6);
+    if (remaining.length) {
+      const name = remaining[tilePreviewIndex++ % remaining.length];
+      tilePreviewAttempts.set(name, (tilePreviewAttempts.get(name) || 0) + 1);
+      try {
+        const result = await api('preview', {model:name});
+        if (result.image) {
+          savedPreviews.set(name, result.image);
+          byId('model-tiles').dataset.signature = '';
+          renderModelTiles(state);
+        }
+      } catch (_) { /* A preview failure must not block room controls. */ }
+    }
+  }
+  setTimeout(loadTilePreviews, 900);
+}
+loadTilePreviews();
 
 function showPicture(url) {
   for (const area of [canvas, roomPet]) {
@@ -128,6 +190,8 @@ function preview(key) {
       if (result.image) {
         savedPreviews.set(key, result.image);
         showPicture(result.image);
+        byId('model-tiles').dataset.signature = '';
+        if (state) renderModelTiles(state);
       } else if (++attempts < 16) {
         previewTimer = setTimeout(check, 380);
       } else {
@@ -244,7 +308,9 @@ async function perform(action, extra = {}, reset = true) {
     }
     return result;
   } catch (error) {
-    (editor.hidden ? byId("status") : saveStatus).textContent = error.message;
+    const target = !settings.hidden ? byId('settings-status') : editor.hidden ? byId('status') : saveStatus;
+    target.hidden = false;
+    target.textContent = error.message;
   } finally {
     pending = false;
   }
@@ -264,14 +330,24 @@ for (const id of editable) {
   });
 }
 byId("mode").onchange = modeFields;
+document.querySelectorAll("[name=room-mode]").forEach(radio => radio.addEventListener("change", () => {
+  byId("mode").selectedIndex = Number(radio.value);
+  byId("mode").dispatchEvent(new Event("change", {bubbles:true}));
+}));
 byId("model").onchange = () => preview(byId("model").value);
 byId("editor-model").onchange = openEditor;
-byId("editor-tab").onclick = () => showSection(true);
+byId("editor-tab").onclick = () => { showSection(true); if (byId("constructor").hidden) byId("constructor-open").click(); };
 byId("room-tab").onclick = () => showSection(false);
+byId("settings-tab").onclick = () => {
+  if (!editor.hidden) byId('model').value = byId('editor-model').value || byId('model').value;
+  room.hidden = true; editor.hidden = true; settings.hidden = false;
+  for (const id of ['room-tab', 'editor-tab', 'settings-tab']) byId(id).setAttribute('aria-selected', String(id === 'settings-tab'));
+};
 byId("pick").onclick = () => perform("pick", {model: byId("model").value});
 byId("models-folder").onclick = () => perform("models-folder", {}, false);
 byId("import-folder").onclick = () => perform("import-folder", {}, false);
 byId("logs-folder").onclick = () => perform("logs-folder", {}, false);
+byId("reset-positions").onclick = () => perform("reset-positions", {}, false);
 byId("check-update").onclick = () => perform("check-update", {}, false);
 byId("update-link").onclick = () => perform("open-update", {}, false);
 byId("bubble-image").onchange = async event => {
@@ -344,11 +420,32 @@ poll();
 
 byId("linux-quit").onclick = () => perform("quit", {}, false);
 for (const id of ["visible", "game", "locked", "opacity", "scale"]) {
-  byId("linux-" + id).onchange = () => perform("desktop-options", {
-    visible: byId("linux-visible").checked,
-    gameMode: byId("linux-game").checked,
-    locked: byId("linux-locked").checked,
-    opacity: Number(byId("linux-opacity").value),
-    scale: Number(byId("linux-scale").value)
-  }, false);
+  byId("linux-" + id).onchange = () => {
+    const field = id === 'game' ? 'gameMode' : id;
+    const element = byId('linux-' + id);
+    perform('desktop-options', {[field]: element.type === 'checkbox' ? element.checked : Number(element.value)}, false);
+  };
+}
+for (const id of ['opacity', 'scale']) byId('linux-' + id).oninput = () => {
+  byId(id + '-value').textContent = `${byId('linux-' + id).value}%`;
+};
+
+byId('import-cancel').onclick = () => byId('import-dialog').close();
+for (const [id, zipped] of [['import-directory',false],['import-zip',true]]) {
+  byId(id).onchange = async event => {
+    const files = [...event.target.files]; event.target.value = '';
+    if (!files.length) return;
+    byId('import-dialog').close();
+    if (files.reduce((sum, file) => sum + file.size, 0) > 64 * 1024 * 1024) {
+      byId('status').textContent = 'Для импорта выбери файлы общим размером до 64 МиБ.'; return;
+    }
+    try {
+      const entries = await Promise.all(files.map(file => new Promise((resolve,reject) => {
+        const reader = new FileReader(); reader.onerror = () => reject(Error('Не удалось прочитать файл.'));
+        reader.onload = () => resolve({name: file.webkitRelativePath || file.name, data: String(reader.result).split(',')[1]});
+        reader.readAsDataURL(file);
+      })));
+      await perform('import-package', {zipped, entries});
+    } catch (error) { byId('status').textContent = error.message; }
+  };
 }

@@ -4,64 +4,39 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>BongoParty</title>
+  <link rel="icon" href="bongoparty.png">
   <link rel="stylesheet" href="style.css">
   <script defer src="main.js"></script>
   <script defer src="constructor.js"></script>
 </head>
 <body>
   <header class="masthead">
-    <strong class="brand"><span class="mark">♪</span> BongoParty</strong>
+    <strong class="brand"><img class="mark" src="bongoparty.png" alt=""> BongoParty</strong>
     <button class="quiet" id="close" type="button">Свернуть в трей</button>
   </header>
   <main>
-    <div class="intro">
-      <h1>Питомцы на рабочем столе</h1>
-      <p>Позовите друга или настройте, как будет выглядеть ваш питомец.</p>
-    </div>
     <nav class="tabs" aria-label="Разделы">
       <button id="room-tab" type="button" aria-controls="room" aria-selected="true">Комната</button>
       <button id="editor-tab" type="button" aria-controls="editor" aria-selected="false">Редактор</button>
+      <button id="settings-tab" type="button" aria-controls="settings" aria-selected="false">Настройки</button>
     </nav>
+    <dialog id="import-dialog"><h2>Добавить питомца</h2><p>Выбери папку с моделью или ZIP-архив.</p><div class="buttons"><label class="button">Выбрать папку<input id="import-directory" class="visually-hidden" type="file" webkitdirectory multiple></label><label class="button">Выбрать ZIP<input id="import-zip" class="visually-hidden" type="file" accept=".zip,application/zip"></label><button type="button" id="import-cancel">Отмена</button></div></dialog>
     <section id="room" class="panel room">
       <div>
         <h2>Комната</h2>
         <p class="status" id="status" aria-live="polite">Загрузка…</p>
-        <div class="buttons"><button type="button" id="check-update">Проверить обновления</button><button type="button" id="update-link" hidden>Скачать обновление</button></div>
-        <p class="status" id="update-status"></p>
-        <div class="bubble-picker" role="group" aria-label="Вид пузырька чата">
-          <span>Вид пузырька чата</span>
-          <div class="bubble-choices">
-            <button type="button" data-bubble="cream"><span class="bubble-example"><img src="bubbles/cream.png" alt=""><span>Привет!</span></span><small>Сливочный</small></button>
-            <button type="button" data-bubble="lavender"><span class="bubble-example"><img src="bubbles/lavender.png" alt=""><span>Привет!</span></span><small>Лавандовый</small></button>
-            <button type="button" data-bubble="night"><span class="bubble-example night"><img src="bubbles/night.png" alt=""><span>Привет!</span></span><small>Ночной</small></button>
-          </div>
-          <label>Своя картинка<input id="bubble-image" type="file" accept="image/png,image/webp,image/jpeg"></label>
-          <button type="button" id="bubble-custom" hidden>Использовать свою картинку</button>
-        </div>
         <div class="fields">
-          <label class="wide"><span>Запускать BongoParty при входе в систему</span><input id="autostart" type="checkbox"></label>
           <label>Имя<input id="nick" maxlength="48" autocomplete="off"></label>
-          <label>Подключение<select id="mode"></select></label>
-          <label class="wide">Питомец<select id="model"></select></label>
+          <div class="connection-choice"><span>Подключение</span><select id="mode" class="visually-hidden" aria-label="Подключение"></select><div class="mode-options"><label><input type="radio" name="room-mode" value="0"> Онлайн</label><label><input type="radio" name="room-mode" value="1"> LAN</label></div></div>
+          <label class="wide model-label">Питомец<select id="model" class="visually-hidden"></select></label>
+          <div class="wide model-tiles" id="model-tiles" aria-label="Питомцы"></div>
+          <div class="room-actions"><button type="button" id="join">Войти</button><button type="button" class="primary" id="host">Создать</button></div>
           <label id="address-row" hidden>Адрес и порт<input id="address" maxlength="200" autocomplete="off"></label>
-          <label id="invite-row" class="wide"><span id="invite-label">Приглашение</span><input id="code" maxlength="512" placeholder="Вставьте приглашение друга" autocomplete="off" spellcheck="false"></label>
-        </div>
-        <div class="fields" id="linux-desktop" hidden>
-          <label><span>Показывать питомцев</span><input id="linux-visible" type="checkbox" checked></label>
-          <label><span>Игровой режим</span><input id="linux-game" type="checkbox"></label>
-          <label><span>Запретить перетаскивание</span><input id="linux-locked" type="checkbox"></label>
-          <label>Непрозрачность<input id="linux-opacity" type="range" min="10" max="100" value="100"></label>
-          <label>Размер<input id="linux-scale" type="range" min="50" max="200" value="100"></label>
-          <button id="linux-quit" type="button">Завершить BongoParty</button>
+          <label id="invite-row"><span id="invite-label">Приглашение</span><input id="code" maxlength="512" placeholder="Вставьте приглашение друга" autocomplete="off" spellcheck="false"></label>
         </div>
         <div class="buttons">
-          <button type="button" class="primary" id="host">Создать комнату</button>
-          <button type="button" id="resume" hidden>Открыть сохранённую</button>
-          <button type="button" id="join">Войти</button>
+          <button type="button" id="resume" hidden></button>
           <button type="button" id="invite" hidden>Копировать приглашение</button>
-          <button type="button" id="models-folder">Открыть созданные модели</button>
-          <button type="button" id="import-folder">Открыть папку для импорта</button>
-          <button type="button" id="logs-folder">Открыть журнал комнаты</button>
           <button type="button" id="leave" hidden>Выйти</button>
         </div>
       </div>
@@ -70,9 +45,35 @@
         <div class="room-cap"><span id="connection"><i></i><span>Вне комнаты</span></span><button type="button" class="quiet" id="pick">Импорт Live2D…</button></div>
       </aside>
     </section>
+    <section id="settings" class="panel settings" hidden>
+      <div class="settings-main">
+        <div class="settings-heading"><div><h2>Настройки</h2><p>Пусть питомцы чувствуют себя как дома</p></div><button type="button" id="check-update">Проверить обновления</button></div>
+        <p id="settings-status" class="status" role="status" aria-live="polite" hidden></p>
+        <div class="update-line"><span id="update-status" aria-live="polite"></span><button type="button" id="update-link" hidden>Скачать обновление</button></div>
+        <div class="settings-list">
+          <label class="setting-row"><span><strong>Автозапуск</strong><small>Запускать BongoParty при входе в систему</small></span><input id="autostart" type="checkbox"></label>
+          <label class="setting-row"><span><strong>Показывать питомцев</strong><small>Скрыть или вернуть всех питомцев</small></span><input id="linux-visible" type="checkbox" checked></label>
+          <label class="setting-row"><span><strong>Игровой режим</strong><small>Клики проходят сквозь питомцев</small></span><input id="linux-game" type="checkbox"></label>
+          <label class="setting-row"><span><strong>Запретить перетаскивание</strong><small>Закрепить питомцев на месте</small></span><input id="linux-locked" type="checkbox"></label>
+          <label class="setting-range"><span>Размер питомцев <output id="scale-value">100%</output></span><input id="linux-scale" type="range" min="50" max="200" step="5" value="100"></label>
+          <label class="setting-range"><span>Непрозрачность <output id="opacity-value">100%</output></span><input id="linux-opacity" type="range" min="10" max="100" step="5" value="100"></label>
+        </div>
+        <div class="settings-section"><h3>Пузырьки сообщений</h3><div class="bubble-picker" role="group" aria-label="Вид пузырька чата">
+          <div class="bubble-choices">
+            <button type="button" data-bubble="cream"><span class="bubble-example"><img src="bubbles/cream.png" alt=""><span>Привет!</span></span><small>Сливочный</small></button>
+            <button type="button" data-bubble="lavender"><span class="bubble-example"><img src="bubbles/lavender.png" alt=""><span>Привет!</span></span><small>Лавандовый</small></button>
+            <button type="button" data-bubble="night"><span class="bubble-example night"><img src="bubbles/night.png" alt=""><span>Привет!</span></span><small>Ночной</small></button>
+          </div><label>Своя картинка<input id="bubble-image" type="file" accept="image/png,image/webp,image/jpeg"></label><button type="button" id="bubble-custom" hidden>Использовать свою картинку</button>
+        </div></div>
+        <div class="settings-section"><h3>Файлы и помощь</h3><div class="buttons"><button type="button" id="reset-positions">Вернуть питомцев на экран</button><button type="button" id="models-folder">Созданные модели</button><button type="button" id="import-folder">Папка импорта</button><button type="button" id="logs-folder">Журнал комнаты</button><button type="button" id="linux-quit" hidden>Завершить BongoParty</button></div></div>
+      </div>
+    </section>
     <section id="editor" class="panel editor" hidden>
       <div class="wide constructor-bar"><button id="constructor-open" type="button">Конструктор питомца</button></div>
       <section id="constructor" class="wide" hidden>
+        <div class="constructor-heading"><div><h2>Конструктор питомца</h2><p>Собери персонажа из слоёв и настрой его реакции</p></div><div class="buttons constructor-actions">
+              <button id="pet-new" type="button">С нуля</button><button id="pet-load" type="button">Загрузить выбранного</button><button id="pet-jane" type="button">Пример Джейн</button>
+            </div></div>
         <div class="constructor-grid">
           <div class="constructor-stage">
             <label>Имя питомца<input id="pet-name" maxlength="60" placeholder="Например, Морошка"></label>
@@ -85,11 +86,7 @@
             <p class="status" id="pet-status" role="status"></p>
           </div>
           <div>
-            <div class="buttons constructor-actions">
-              <button id="pet-new" type="button">С нуля</button>
-              <button id="pet-load" type="button">Загрузить выбранного</button>
-              <button id="pet-jane" type="button">Пример Джейн</button>
-            </div>
+            <h3>Слои питомца</h3>
             <div class="buttons">
               <select id="pet-kind" aria-label="Тип слоя">
                 <option value="body">Тело</option><option value="eyes">Глаза</option>
@@ -100,6 +97,7 @@
             </div>
             <div id="pet-layers"></div>
           </div>
+          <aside id="afk-column"></aside>
         </div>
       </section>
       <div class="preview legacy-editor">

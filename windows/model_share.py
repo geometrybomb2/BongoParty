@@ -70,6 +70,7 @@ def model_files(model):
         manifest = resolve("pet-layer-model.json", 65536)
         document = validate(json.loads(manifest.read_text("utf-8")))
         files = {f for layer in document["layers"] for f in (layer["image"], layer["alternate"]) if f}
+        files.update((document.get("afk") or {}).get("frames", []))
         paths = [model, manifest, *(resolve(f, 5 * 1024 * 1024) for f in sorted(files))]
         if sum(p.stat().st_size for p in paths) > MAX_PACKAGE:
             raise ValueError("Пакет питомца превышает 64 МиБ.")
@@ -129,6 +130,7 @@ def model_files(model):
         from pet_layers import validate
         document = validate(json.loads(resolve("pet-layer-model.json", 65536).read_text("utf-8")))
         names.add("pet-layer-model.json")
+        names.update((document.get("afk") or {}).get("frames", []))
         for layer in document["layers"]:
             names.add(_reference(layer["image"], (".png",)))
             if layer["alternate"]:

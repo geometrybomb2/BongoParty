@@ -320,7 +320,9 @@ class LayeredPet:
     def command(self, command, now):
         if not isinstance(command, list):
             return
-        if command[0] == "effects":
+        if command[0] == "activity":
+            self.state.activity(now)
+        elif command[0] == "effects":
             self.state.activate(command[1], now)
         elif command[0] == "toggles":
             self.state.set_toggles(command[1])
@@ -332,6 +334,7 @@ class LayeredPet:
         elif command[0] == "position":
             self.overlay.position = W.POINT(*command[1:])
         elif len(command) == 2:
+            if self.cursor != command: self.state.activity(now)
             self.cursor = command
 
     def draw(self, now):
@@ -371,7 +374,9 @@ class RenderPet:
         self.moving_until = 0.
 
     def command(self, command, now):
-        if isinstance(command, list) and command[0] in ("effects", "toggles"):
+        if isinstance(command, (list, tuple)) and not command:
+            return
+        if isinstance(command, list) and command[0] in ("activity", "effects", "toggles"):
             return
         if isinstance(command, (list, tuple)) and command[0] == "opacity":
             self.overlay.blend.opacity = round(command[1] * 255 / 100)
@@ -380,12 +385,12 @@ class RenderPet:
         elif isinstance(command, (list, tuple)) and len(command) == 3:
             _, x, y = command
             self.overlay.position = W.POINT(x, y)
-        elif isinstance(command, (list, tuple)):
+        elif isinstance(command, (list, tuple)) and len(command) == 2:
             px, py = command
             if (px, py) != self.pointer[:2]:
                 self.moving_until = now + .3
             self.pointer = (px, py, -px * py)
-        else:
+        elif not isinstance(command, (list, tuple)):
             self.until[command] = now + .16
 
     def draw(self, now):

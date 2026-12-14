@@ -10,7 +10,37 @@
     extra: ["Дополнительный слой", "key", "show"]
   };
   let records = [], cursor = [0, 0], blinkEnd = 0, blinkNext = 0, revision = 0;
-  let timer = 0;
+  let timer = 0, afkFrames = [], afkPreview = false;
+  const afkPanel = document.createElement("fieldset");
+  afkPanel.className = "afk-settings";
+  afkPanel.innerHTML = `<legend>Режим отсутствия</legend><p>Питомец засыпает после бездействия</p><label class="afk-enable">Включить АФК <input type="checkbox" checked></label><div class="afk-delay"><span>Через</span><strong>15 минут бездействия</strong></div><p>Кадры сна · заменяют всю модель</p><div class="afk-frames"></div><label class="afk-picker" title="Добавить кадры сна">＋<input class="visually-hidden" type="file" accept="image/png,image/jpeg,image/webp" multiple></label><p class="afk-count">Кадры не выбраны</p><label>Длительность кадра, сек. <input type="number" min="0.05" max="60" step="0.05" value="0.5"></label><div class="buttons"><button type="button" class="afk-preview">Проверить АФК</button><button type="button" class="afk-clear">Убрать кадры</button></div>`;
+  byId("afk-column").append(afkPanel);
+  const afkEnabled = afkPanel.querySelector('input[type=checkbox]');
+  const afkFiles = afkPanel.querySelector('input[type=file]'), afkInterval = afkPanel.querySelector('input[type=number]');
+  const afkCount = afkPanel.querySelector('.afk-count'), afkButton = afkPanel.querySelector('.afk-preview');
+  const afkFrameList = afkPanel.querySelector('.afk-frames');
+  const afkImage = document.createElement('img');
+  Object.assign(afkImage.style, {position:'absolute', inset:'0', width:'100%', height:'100%', objectFit:'contain', pointerEvents:'none'});
+  function updateAfkCount() {
+    afkCount.textContent = afkFrames.length ? `Кадров сна: ${afkFrames.length}` : 'Кадры не выбраны';
+    afkFrameList.replaceChildren(...afkFrames.map((frame, index) => {
+      const tile = document.createElement('div'); tile.className = 'afk-frame';
+      const img = document.createElement('img'); img.src = frame; img.alt = `Кадр ${index+1}`;
+      const remove = document.createElement('button'); remove.type = 'button'; remove.textContent = '×';
+      remove.setAttribute('aria-label', `Удалить кадр ${index+1}`);
+      remove.onclick = () => { afkFrames.splice(index, 1); if (!afkFrames.length) afkPreview = false; updateAfkCount(); render(); };
+      tile.append(img, remove); return tile;
+    }));
+  }
+  afkFiles.onchange = async () => {
+    try {
+      if (afkFiles.files.length + afkFrames.length > 24) throw Error('Не более 24 кадров сна.');
+      afkFrames.push(...await Promise.all([...afkFiles.files].map(picture))); afkFiles.value = "";
+      afkPreview = false; afkButton.textContent = 'Показать сон'; updateAfkCount(); render();
+    } catch (error) { fail(error); }
+  };
+  afkButton.onclick = () => { if (!afkFrames.length) { status.textContent = 'Сначала добавьте кадры сна.'; return; } afkPreview = !afkPreview; afkButton.textContent = afkPreview ? 'Вернуться к модели' : 'Показать сон'; render(); };
+  afkPanel.querySelector('.afk-clear').onclick = () => { afkFrames = []; afkFiles.value = ''; afkPreview = false; afkButton.textContent = 'Показать сон'; updateAfkCount(); render(); };
   const fail = error => { status.textContent = error.message; };
   const button = (label, action) => {
     const element = document.createElement("button");
@@ -44,7 +74,11 @@
       img.style.left = `${100 * x}%`;
       img.style.top = `${100 * y}%`;
       img.style.width = `${100 * layer.scale}%`;
+      if (afkPreview) img.hidden = true;
     });
+    if (!afkImage.isConnected) stage.append(afkImage);
+    afkImage.hidden = !afkPreview || !afkFrames.length;
+    if (!afkImage.hidden) afkImage.src = afkFrames[Math.floor(now / (Math.max(.05, Number(afkInterval.value) || .5) * 1000)) % afkFrames.length];
   }
   function redraw(openIndex = 0) {
     list.replaceChildren();
@@ -165,7 +199,7 @@
     clearInterval(timer);
     if (!panel.hidden) { render(); timer = setInterval(render, 33); }
   };
-  byId("pet-new").onclick = () => { revision++; records=[]; name.value=""; status.textContent=""; redraw(); };
+  byId("pet-new").onclick = () => { revision++; records=[]; afkFrames=[]; afkPreview=false; afkFiles.value=""; updateAfkCount(); name.value=""; status.textContent=""; redraw(); };
   byId("pet-add").onclick = () => {
     if (records.length >= 32) return;
     const [label,trigger,mode] = presets[byId("pet-kind").value];
@@ -178,7 +212,7 @@
       const data = await api("pet-load",{model});
       if (request !== revision) return;
       if (!data.layers) throw Error("Откройте конструктор вне комнаты.");
-      records = data.layers; name.value=data.name; status.textContent="Слои загружены."; redraw();
+      records = data.layers; afkEnabled.checked=data.afk?.enabled !== false; afkFrames=data.afk?.frames || []; afkInterval.value=data.afk?.interval || .5; afkPreview=false; updateAfkCount(); name.value=data.name; status.textContent="Слои загружены."; redraw();
     } catch (error) { if (request === revision) fail(error); }
   }
   byId("pet-load").onclick = () => load(byId("editor-model").value);
@@ -187,7 +221,7 @@
     const save = byId("pet-save");
     save.disabled = true;
     try {
-      const data = await api("pet-save",{name:name.value,layers:records});
+      const data = await api("pet-save",{name:name.value,layers:records,afk:afkFrames.length ? {frames:afkFrames, interval:Number(afkInterval.value), enabled:afkEnabled.checked} : null});
       if (!data.models) throw Error("Сохранение недоступно.");
       applyState(data,true);
       status.textContent = "Питомец сохранён и выбран для комнаты.";

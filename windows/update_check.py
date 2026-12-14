@@ -7,7 +7,7 @@ import threading
 import time
 import urllib.request
 
-CURRENT = '0.6.0'
+CURRENT = '0.7.0'
 RELEASES = 'https://github.com/geometrybomb2/BongoParty/releases/latest'
 API = 'https://api.github.com/repos/geometrybomb2/BongoParty/releases/latest'
 CHECK_INTERVAL = 60 * 60

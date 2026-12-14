@@ -2,7 +2,7 @@
 from PyInstaller.utils.hooks import collect_submodules
 from PyInstaller.utils.hooks import collect_all, collect_data_files
 
-datas = [('models', 'models'), ('web', 'web')]
+datas = [('models', 'models'), ('web', 'web'), ('assets/bongoparty.ico', 'assets')]
 datas += collect_data_files('certifi')
 binaries = [('party_worker.exe', '.'), ('sprite_worker.exe', '.')]
 hiddenimports = ['render', 'internet_room', 'pet_layers', 'pygame._sdl2.controller']
@@ -32,6 +32,7 @@ exe = EXE(
     [],
     exclude_binaries=True,
     name='BongoParty',
+    icon='assets/bongoparty.ico',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

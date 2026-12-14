@@ -20,7 +20,7 @@ import webbrowser
 
 WEB = Path(__file__).with_name("web")
 DATA = Path(os.environ["LOCALAPPDATA"]) / "BongoCatParty"
-MAX_BODY = 18 * 1024 * 1024
+MAX_BODY = 90 * 1024 * 1024
 BUBBLE_STYLES = {'cream': '#6f4a35', 'lavender': '#5b3e78', 'night': '#f3efff', 'custom': '#654d42'}
 
 
@@ -261,7 +261,7 @@ class DesktopUI:
 
             def do_GET(self):
                 names = {"": "index.html", "style.css": "style.css", "main.js": "main.js",
-                         "constructor.js": "constructor.js", **{f'bubbles/{name}.png': f'bubbles/{name}.png' for name in ('cream', 'lavender', 'night')}}
+                         "constructor.js": "constructor.js", "bongoparty.png": "bongoparty.png", **{f'bubbles/{name}.png': f'bubbles/{name}.png' for name in ('cream', 'lavender', 'night')}}
                 relative = self.relative()
                 if relative not in names:
                     self.send_error(404)
@@ -454,7 +454,8 @@ class DesktopUI:
                     count=len(app.pets), savedRoom=bool(app.saved_room), maxPlayers=ROOM_LIMIT,
                     autostart=autostart_enabled(), updateStatus=self.updates.message,
                     updateAvailable=self.updates.available, bubbleStyle=bubble_style(),
-                    hasCustomBubble=(DATA / 'bubble.png').is_file())
+                    hasCustomBubble=(DATA / 'bubble.png').is_file(), visible=app.pets_visible,
+                    locked=not app.drag_enabled, gameMode=app.game_mode, opacity=app.opacity, scale=app.pet_scale)
 
     def dispatch(self, data):
         app = self.app
@@ -474,6 +475,40 @@ class DesktopUI:
             return self.state()
         if command == 'bubble-style':
             set_bubble_style(data.get('style'))
+            return self.state()
+        if command == 'desktop-options':
+            if 'visible' in data and app.pets_visible != (data['visible'] is not False):
+                app.toggle_visible()
+            if 'locked' in data: app.drag_enabled = not (data['locked'] is True)
+            if 'gameMode' in data: app.set_game_mode(data['gameMode'] is True)
+            if 'opacity' in data: app.set_opacity(min(100, max(10, int(data['opacity']))))
+            if 'scale' in data: app.set_scale(min(200, max(50, int(data['scale']))))
+            for pet in app.pets.values():
+                app.apply_pet_options(pet)
+            app.schedule_settings_save()
+            return self.state()
+        if command == 'reset-positions':
+            app.reset_positions()
+            return self.state()
+        if command == "import-package":
+            if status["busy"]: raise ValueError("Выйдите из комнаты перед импортом.")
+            from model_import import import_package
+            app.select_model(import_package(data, DATA / "imports"))
+            return self.state()
+        if command == "remove-model":
+            if status["busy"]:
+                raise ValueError("Выйдите из комнаты перед удалением модели.")
+            name = data.get("model")
+            if not isinstance(name, str) or name not in app.models:
+                raise ValueError("Модель не найдена.")
+            path = app.models[name]
+            app.hidden_models.add(str(path.resolve()))
+            app.save_settings()
+            del app.models[name]
+            if app.model.get() == name:
+                app.model.set(next(iter(app.models), ""))
+            app.combo.configure(values=list(app.models))
+            app.save_settings()
             return self.state()
         if command == "preferences" and not status["busy"]:
             for key, limit in (("nick", 48), ("address", 200), ("code", 512)):
@@ -515,7 +550,7 @@ class DesktopUI:
         elif command == "pet-load" and not status["busy"]:
             return self.read_pet(self.get_model(data.get("model")))
         elif command == "pet-save" and not status["busy"]:
-            self.write_pet(data.get("name"), data.get("layers"))
+            self.write_pet(data.get("name"), data.get("layers"), data.get("afk"))
             return self.state()
         elif command == "layers" and not status["busy"]:
             return self.read_layers(self.get_model(data.get("model")))
@@ -575,11 +610,14 @@ class DesktopUI:
                 ref = layer[field]
                 if ref and ref not in images:
                     images[ref] = "data:image/png;base64," + base64.b64encode(image_path(model, ref).read_bytes()).decode()
-        return dict(name=model.name.removesuffix(".model3.json"), layers=[
+        afk = document.get("afk")
+        if afk:
+            afk = dict(interval=afk["interval"], enabled=afk["enabled"], frames=["data:image/png;base64," + base64.b64encode(image_path(model, frame).read_bytes()).decode() for frame in afk["frames"]])
+        return dict(afk=afk, name=model.name.removesuffix(".model3.json"), layers=[
             {**layer, "image": images[layer["image"]], "alternate": images.get(layer["alternate"])}
             for layer in document["layers"]])
 
-    def write_pet(self, name, records):
+    def write_pet(self, name, records, afk=None):
         from model_share import model_key, _safe_name
         from pet_layers import validate, MAX_LAYERS
         from layers import import_image
@@ -610,7 +648,17 @@ class DesktopUI:
                         raise ValueError("Добавьте картинку для каждого слоя.")
                     layer[field] = import_image(model, base64.b64decode(data.partition(",")[2], validate=True))
                 layers.append(layer)
-            document = validate({"version": 1, "layers": layers})
+            afk_saved = None
+            if afk is not None:
+                if not isinstance(afk, dict) or not isinstance(afk.get("frames"), list) or not 1 <= len(afk["frames"]) <= 24:
+                    raise ValueError("Добавьте от 1 до 24 кадров АФК.")
+                refs = []
+                for data in afk["frames"]:
+                    if not isinstance(data, str) or not data.startswith("data:image/png;base64,"):
+                        raise ValueError("Неверное изображение АФК.")
+                    refs.append(import_image(model, base64.b64decode(data.partition(",")[2], validate=True)))
+                afk_saved = dict(frames=refs, interval=afk.get("interval", .5), enabled=afk.get("enabled", True))
+            document = validate({"version": 1, "layers": layers, "afk": afk_saved})
             (stage / "pet-layer-model.json").write_text(json.dumps(document, ensure_ascii=False), "utf-8")
             result = variants / model_key(model)
             if not result.exists():

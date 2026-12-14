@@ -2,6 +2,7 @@
 import ctypes as C
 from ctypes import wintypes as W
 from collections import deque
+from pathlib import Path
 import uuid
 
 WM_TRAY = 0x8001
@@ -55,6 +56,9 @@ class Tray:
         self.user.CreateWindowExW.restype = W.HWND
         self.user.LoadIconW.argtypes = [W.HINSTANCE, C.c_void_p]
         self.user.LoadIconW.restype = W.HICON
+        self.user.LoadImageW.argtypes = [W.HINSTANCE, W.LPCWSTR, W.UINT, C.c_int, C.c_int, W.UINT]
+        self.user.LoadImageW.restype = W.HANDLE
+        self.user.DestroyIcon.argtypes = [W.HICON]
         self.user.CreatePopupMenu.restype = W.HMENU
         self.user.AppendMenuW.argtypes = [W.HMENU, W.UINT, W.WPARAM, W.LPCWSTR]
         self.user.AppendMenuW.restype = W.BOOL
@@ -78,8 +82,12 @@ class Tray:
         if not self.window:
             self.user.UnregisterClassW(self.name, self.instance)
             raise C.WinError()
+        icon_path = str(Path(__file__).resolve().parent / "assets" / "bongoparty.ico")
+        # LR_LOADFROMFILE | LR_DEFAULTSIZE. Keep the handle alive until the tray is removed.
+        self.owned_icon = self.user.LoadImageW(None, icon_path, 1, 0, 0, 0x10 | 0x40)
+        icon_handle = self.owned_icon or self.user.LoadIconW(None, 32512)
         self.icon = IconData(C.sizeof(IconData), self.window, 1, 1 | 2 | 4, WM_TRAY,
-                             self.user.LoadIconW(None, 32512), "BongoParty")
+                             icon_handle, "BongoParty")
         if not self.shell.Shell_NotifyIconW(0, C.byref(self.icon)):
             self.close()
             raise OSError("Не удалось добавить BongoParty в область уведомлений Windows.")
@@ -170,3 +178,6 @@ class Tray:
             self.user.DestroyWindow(self.window)
             self.user.UnregisterClassW(self.name, self.instance)
             self.window = None
+        if getattr(self, "owned_icon", None):
+            self.user.DestroyIcon(self.owned_icon)
+            self.owned_icon = None
