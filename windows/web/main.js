@@ -57,8 +57,7 @@ function applyState(data, reset = false) {
     byId("update-banner-btn").disabled = !!data.updateDownloading;
     byId("update-banner-btn").textContent = updateActionLabel;
   }
-  document.querySelectorAll("[data-bubble]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.bubble === data.bubbleStyle)));
-  byId("bubble-constructed").hidden = !data.hasConstructedBubble;
+  window.renderSettingsBubblePresets?.(data);
   byId("bubble-custom").hidden = !data.hasCustomBubble;
   for (const id of ["model", "editor-model"]) updateOptions(byId(id), data.models);
   updateOptions(byId("mode"), data.modes);
@@ -91,8 +90,14 @@ function applyState(data, reset = false) {
     byId("linux-quit").hidden = false;
   }
   modeFields();
+  updateBubblePetBadge(byId("nick").value || data.nick);
   if (!editor.hidden && data.busy) showSection(false);
   if (!room.hidden && !data.busy) preview(byId("model").value);
+}
+
+function updateBubblePetBadge(nickValue) {
+  const badge = byId("bc-pet-badge");
+  if (badge) badge.textContent = (nickValue || "").trim() || "Твой питомец";
 }
 
 function modeFields() {
@@ -184,6 +189,12 @@ function showPicture(url) {
     const pet = area.querySelector(".pet");
     if (url) pet.src = url;
     else pet.removeAttribute("src");
+  }
+  const bcImg = byId("bc-pet-img");
+  if (bcImg) {
+    if (url) bcImg.src = url;
+    else bcImg.removeAttribute("src");
+    bcImg.hidden = !url;
   }
 }
 
@@ -335,6 +346,7 @@ for (const action of ["host", "join"]) {
 }
 for (const id of editable) {
   byId(id).addEventListener(id === "nick" || id === "address" || id === "code" ? "input" : "change", () => {
+    if (id === "nick") updateBubblePetBadge(byId("nick").value);
     if (state?.busy) return;
     clearTimeout(preferencesTimer);
     preferencesTimer = setTimeout(() => {
@@ -374,7 +386,6 @@ byId("bubble-image").onchange = async event => {
   reader.onload = () => perform("bubble-image", {image: reader.result}, false);
   reader.readAsDataURL(file);
 };
-document.querySelectorAll("[data-bubble]").forEach(button => button.onclick = () => perform("bubble-style", {style: button.dataset.bubble}, false));
 byId("bubble-custom").onclick = () => perform("bubble-style", {style: "custom"}, false);
 byId("leave").onclick = () => perform("leave");
 byId("resume").onclick = () => perform("resume");

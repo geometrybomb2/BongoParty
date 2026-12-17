@@ -665,8 +665,156 @@
     }
   };
 
+  function matchesPreset(design, preset) {
+    if (!design || !preset) return false;
+    if ((design.frame || "vector") !== preset.frame || design.bg !== preset.bg ||
+        design.borderColor !== preset.borderColor || design.borderWidth !== preset.borderWidth ||
+        design.radius !== preset.radius || design.tailStyle !== preset.tailStyle ||
+        design.textColor !== preset.textColor) return false;
+    const dl = design.layers || [];
+    const pl = preset.layers || [];
+    if (dl.length !== pl.length) return false;
+    return dl.every((l, i) => l.kind === pl[i].kind && l.anchor === pl[i].anchor && l.color === pl[i].color);
+  }
+
+  function buildMiniBubblePreview(itemSpec) {
+    const stage = document.createElement("span");
+    stage.className = "mini-bubble-stage";
+    const shell = document.createElement("span");
+    shell.className = "mini-bubble-shell";
+
+    const back = document.createElement("span");
+    back.className = "mini-bubble-layers back";
+    const box = document.createElement("span");
+    box.className = "mini-bubble-box";
+    box.textContent = "Привет!";
+
+    if (itemSpec.frame === "9slice") {
+      const inset = Math.max(4, Math.round((itemSpec.sliceInset || 24) * 0.45));
+      box.style.borderStyle = "solid";
+      box.style.borderWidth = `${inset}px`;
+      box.style.borderColor = "transparent";
+      box.style.borderImageSource = `url("${layerImageSrc(itemSpec.frameImage)}")`;
+      box.style.borderImageSlice = `${itemSpec.sliceInset || 24} fill`;
+      box.style.borderImageRepeat = "stretch";
+      box.style.padding = "2px 8px";
+    } else {
+      box.style.backgroundColor = rgba(itemSpec.bg, itemSpec.alpha ?? 96);
+      box.style.borderStyle = "solid";
+      box.style.borderWidth = `${Math.min(3, itemSpec.borderWidth ?? 2)}px`;
+      box.style.borderColor = itemSpec.borderColor || "#8b95d6";
+      box.style.borderRadius = `${Math.round((itemSpec.radius ?? 18) * 0.72)}px`;
+      if (itemSpec.shadow) {
+        box.style.boxShadow = itemSpec.borderColor === "#18181b" && itemSpec.borderWidth >= 3
+          ? "2px 2px 0 #18181b"
+          : "0 4px 12px rgba(0,0,0,0.38)";
+      }
+    }
+    box.style.color = itemSpec.textColor || "#f3efff";
+
+    const front = document.createElement("span");
+    front.className = "mini-bubble-layers front";
+    for (const layer of (itemSpec.layers || [])) {
+      if (layer.visible === false) continue;
+      const st = document.createElement("span");
+      st.className = "mini-bubble-sticker";
+      const scaled = {
+        ...layer,
+        size: Math.max(9, Math.round((layer.size || 24) * 0.56)),
+        offsetX: Math.round((layer.offsetX || 0) * 0.55),
+        offsetY: Math.round((layer.offsetY || 0) * 0.55)
+      };
+      st.setAttribute("style", anchorStyle(scaled));
+      if (layer.kind === "custom" && layer.data) {
+        const img = document.createElement("img");
+        img.src = layerImageSrc(layer.data);
+        img.alt = "";
+        st.append(img);
+      } else {
+        st.innerHTML = (STICKERS[layer.kind] || STICKERS.star).svg(layer.color || "#9da8ec");
+      }
+      (layer.zIndex === "back" ? back : front).append(st);
+    }
+
+    shell.append(back, box, front);
+
+    if (itemSpec.tailStyle && itemSpec.tailStyle !== "none") {
+      const tail = document.createElement("span");
+      tail.className = "mini-bubble-tail";
+      const pos = itemSpec.tailPos || "left";
+      tail.style.justifyContent = pos === "center" ? "center" : (pos === "right" ? "flex-end" : "flex-start");
+      tail.style.paddingLeft = pos === "left" ? "14px" : "0";
+      tail.style.paddingRight = pos === "right" ? "14px" : "0";
+      const fill = itemSpec.frame === "9slice" ? "#262b4e" : rgba(itemSpec.bg, itemSpec.alpha ?? 96);
+      const stroke = itemSpec.frame === "9slice" ? "#9ca8f0" : (itemSpec.borderWidth > 0 ? itemSpec.borderColor : "none");
+      const sw = itemSpec.frame === "9slice" ? 2 : Math.min(2.5, itemSpec.borderWidth ?? 2);
+      if (itemSpec.tailStyle === "thought") {
+        tail.innerHTML = `<svg width="16" height="10" viewBox="0 0 28 18"><circle cx="14" cy="5" r="4" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"/><circle cx="10" cy="14" r="2.3" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"/></svg>`;
+      } else {
+        tail.innerHTML = `<svg width="14" height="8" viewBox="0 0 24 14" style="margin-top:-${Math.max(1, sw)}px"><path d="M2 0 L12 12 L22 0 Z" fill="${fill}"/>${sw > 0 ? `<path d="M2 0 L12 12 L22 0" fill="none" stroke="${stroke}" stroke-width="${sw}" stroke-linejoin="round"/>` : ""}</svg>`;
+      }
+      shell.append(tail);
+    }
+
+    stage.append(shell);
+    return stage;
+  }
+
+  window.renderSettingsBubblePresets = currentState => {
+    const container = byId("settings-bubble-presets");
+    if (!container || !currentState) return;
+    const isConstructed = currentState.bubbleStyle === "constructed";
+    const matchedKey = isConstructed
+      ? Object.keys(PRESETS).find(k => matchesPreset(currentState.bubbleDesign, PRESETS[k])) || null
+      : null;
+    const showCustomConstructed = !!currentState.hasConstructedBubble && !Object.keys(PRESETS).some(k => matchesPreset(currentState.bubbleDesign, PRESETS[k]));
+    const sig = JSON.stringify([currentState.bubbleStyle, matchedKey, showCustomConstructed, showCustomConstructed ? currentState.bubbleDesign : null]);
+    if (container.dataset.signature === sig) return;
+    container.dataset.signature = sig;
+
+    const cards = Object.entries(PRESETS).map(([key, preset]) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.setAttribute("aria-pressed", String(matchedKey === key));
+      const label = document.createElement("small");
+      label.textContent = preset.label;
+      btn.append(buildMiniBubblePreview(preset), label);
+      btn.onclick = async () => {
+        activePreset = key;
+        spec = structuredClone(preset);
+        selectedId = spec.layers[0]?.id || null;
+        dirty = false;
+        syncControls();
+        renderAll();
+        await perform("bubble-design-save", { design: buildSaveSpec() }, false);
+      };
+      return btn;
+    });
+
+    if (showCustomConstructed && currentState.bubbleDesign) {
+      const customBtn = document.createElement("button");
+      customBtn.type = "button";
+      customBtn.setAttribute("aria-pressed", String(isConstructed && !matchedKey));
+      const label = document.createElement("small");
+      label.textContent = "Свой";
+      customBtn.append(buildMiniBubblePreview(currentState.bubbleDesign), label);
+      customBtn.onclick = () => perform("bubble-style", { style: "constructed" }, false);
+      cards.push(customBtn);
+    }
+
+    container.replaceChildren(...cards);
+  };
+
   window.onBubbleConstructorModeChange = mode => {
-    if (mode === "bubble" && !dirty && state?.bubbleDesign) {
+    if (mode !== "bubble") return;
+    const badge = byId("bc-pet-badge");
+    if (badge) badge.textContent = (byId("nick")?.value || state?.nick || "").trim() || "Твой питомец";
+    const modelName = byId("editor-model")?.value || byId("model")?.value || state?.model;
+    if (modelName) {
+      if (savedPreviews.has(modelName)) showPicture(savedPreviews.get(modelName));
+      else preview(modelName);
+    }
+    if (!dirty && state?.bubbleDesign) {
       spec = structuredClone(state.bubbleDesign);
       activePreset = "";
       selectedId = spec.layers[0]?.id || null;

@@ -42,14 +42,20 @@ input:focus-visible, select:focus-visible, button:focus-visible, .canvas:focus-v
 input[type=range] { width: 100%; accent-color: var(--accent); margin: 5px 0 }
 .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 15px }
 .bubble-picker { display: grid; gap: 8px; margin: 15px 0; color: var(--muted); font-size: 13px }
-.bubble-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 7px }
-.bubble-choices button { min-width: 0; padding: 6px; white-space: normal }
-.bubble-choices button[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) }
-.bubble-choices small { font-size: 11px }
-.bubble-example { position: relative; display: grid; place-items: center; aspect-ratio: 4 / 1; color: #6f4a35; font-size: 11px }
-.bubble-example img { position: absolute; width: 100%; height: 100%; object-fit: fill }
-.bubble-example span { position: relative; margin-bottom: 4px }
-.bubble-example.night { color: #f3efff }
+.bubble-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 8px }
+.bubble-choices button { min-width: 0; padding: 10px 8px 8px; white-space: normal; display: flex; flex-direction: column; align-items: center; gap: 6px; background: #211c26 }
+.bubble-choices button[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), 0 6px 18px #d579d428; background: #2a2130 }
+.bubble-choices small { font-size: 12px; color: var(--muted) }
+.bubble-choices button[aria-pressed="true"] small { color: #ffd9f0 }
+.mini-bubble-stage { width: 100%; min-height: 46px; display: flex; align-items: center; justify-content: center; padding: 6px 8px 2px }
+.mini-bubble-shell { position: relative; display: inline-flex; flex-direction: column; align-items: center; max-width: 100% }
+.mini-bubble-box { position: relative; z-index: 2; padding: 5px 14px; font-size: 12px; font-weight: 600; line-height: 1.25; white-space: nowrap }
+.mini-bubble-layers { position: absolute; inset: 0; pointer-events: none }
+.mini-bubble-layers.back { z-index: 1 }
+.mini-bubble-layers.front { z-index: 3 }
+.mini-bubble-sticker { position: absolute; pointer-events: none }
+.mini-bubble-sticker svg, .mini-bubble-sticker img { width: 100%; height: 100%; display: block }
+.mini-bubble-tail { display: flex; width: 100%; height: 8px; position: relative; z-index: 2; pointer-events: none }
 .room-aside { align-self: stretch }
 .canvas { isolation: isolate; position: relative; overflow: hidden; aspect-ratio: 5/4; width: 100%; border: 1px solid var(--border); border-radius: 16px; background-color: #211d27; background-image: linear-gradient(45deg,#28232e 25%,transparent 25%,transparent 75%,#28232e 75%),linear-gradient(45deg,#28232e 25%,transparent 25%,transparent 75%,#28232e 75%); background-size: 24px 24px; background-position: 0 0,12px 12px }
 .canvas img { position: absolute; pointer-events: none }
@@ -220,6 +226,7 @@ main:has(#editor:not([hidden])) { width:min(97%, 1600px); }
 .bc-guides-overlay { position:absolute; inset:0; pointer-events:none; z-index:5 }
 .bc-tail-preview { position:relative; width:100%; height:14px; display:flex; pointer-events:none; z-index:2 }
 .bc-pet-dummy { display:flex; flex-direction:column; align-items:center; pointer-events:none; user-select:none }
+.bc-stage .bc-pet-img { position:static; width:170px; height:136px; object-fit:contain; display:block }
 .bc-pet-badge { margin-top:4px; padding:4px 16px; border-radius:999px; background:#b9b29a; color:#3a2f1d; font-size:12px; font-weight:700 }
 .bc-layers-list { display:grid; gap:6px; margin-bottom:12px }
 .bc-layer-row { display:grid; grid-template-columns:auto auto minmax(0,1fr) auto auto auto; align-items:center; gap:6px; padding:7px 8px; border-radius:10px; border:1px solid var(--border); background:#131117; cursor:pointer }

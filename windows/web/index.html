@@ -70,12 +70,7 @@
           <label class="setting-range"><span>Непрозрачность <output id="opacity-value">100%</output></span><input id="linux-opacity" type="range" min="10" max="100" step="5" value="100"></label>
         </div>
         <div class="settings-section"><h3>Пузырьки сообщений</h3><div class="bubble-picker" role="group" aria-label="Вид пузырька чата">
-          <div class="bubble-choices">
-            <button type="button" data-bubble="cream"><span class="bubble-example"><img src="bubbles/cream.png" alt=""><span>Привет!</span></span><small>Сливочный</small></button>
-            <button type="button" data-bubble="lavender"><span class="bubble-example"><img src="bubbles/lavender.png" alt=""><span>Привет!</span></span><small>Лавандовый</small></button>
-            <button type="button" data-bubble="night"><span class="bubble-example night"><img src="bubbles/night.png" alt=""><span>Привет!</span></span><small>Ночной</small></button>
-            <button type="button" data-bubble="constructed" id="bubble-constructed" hidden><span class="bubble-example night"><span>Свой</span></span><small>Конструктор</small></button>
-          </div>
+          <div class="bubble-choices" id="settings-bubble-presets"></div>
           <div class="buttons">
             <button type="button" id="open-bubble-constructor">Открыть конструктор пузырька</button>
             <button type="button" id="bubble-custom" hidden>Использовать свою картинку</button>
@@ -198,19 +193,8 @@
                 </div>
               </div>
               <div class="bc-pet-dummy">
-                <svg width="144" height="96" viewBox="0 0 176 122" fill="none" aria-hidden="true">
-                  <path d="M14 103 L162 103 L170 116 L6 116 Z" fill="#6f7285" stroke="#232433" stroke-width="2.5"/>
-                  <path d="M62 105 L116 105 L122 113 L56 113 Z" fill="#d3d6e2" stroke="#232433" stroke-width="2"/>
-                  <path d="M56 76 C56 62 120 62 120 76 L124 103 L52 103 Z" fill="#4f566e" stroke="#232433" stroke-width="2.5"/>
-                  <path d="M46 46 L35 30 L57 34 Z" fill="#464d63" stroke="#232433" stroke-width="2.5"/>
-                  <path d="M130 46 L141 30 L119 34 Z" fill="#464d63" stroke="#232433" stroke-width="2.5"/>
-                  <ellipse cx="88" cy="41" rx="37" ry="30" fill="#464d63" stroke="#232433" stroke-width="2.5"/>
-                  <ellipse cx="88" cy="46" rx="25" ry="20" fill="#efd0ca" stroke="#232433" stroke-width="2"/>
-                  <circle cx="76" cy="47" r="4.5" fill="#232433"/>
-                  <circle cx="100" cy="47" r="4.5" fill="#232433"/>
-                  <path d="M84 52 Q86 55 88 52 Q90 55 92 52" stroke="#232433" stroke-width="1.8" fill="none"/>
-                </svg>
-                <div class="bc-pet-badge">Твой питомец</div>
+                <img id="bc-pet-img" class="bc-pet-img" alt="" hidden>
+                <div id="bc-pet-badge" class="bc-pet-badge">Твой питомец</div>
               </div>
             </div>
             <p class="status">Тяни стикер прямо на пузырьке или меняй порядок слоёв справа.</p>
