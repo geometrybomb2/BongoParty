@@ -43,8 +43,22 @@ function applyState(data, reset = false) {
   state = data;
   byId("autostart").checked = !!data.autostart;
   byId("update-status").textContent = data.updateStatus || "";
-  byId("update-link").hidden = !data.updateAvailable;
+  const showUpdate = !!(data.updateAvailable || data.updateDownloading);
+  const updateActionLabel = data.updateDownloading ? "Обновление…" : (data.canAutoUpdate ? "Обновить" : "Скачать обновление");
+  byId("update-link").hidden = !showUpdate;
+  byId("update-link").disabled = !!data.updateDownloading;
+  byId("update-link").textContent = updateActionLabel;
+  byId("check-update").disabled = !!data.updateDownloading;
+  byId("update-banner").hidden = !showUpdate;
+  if (showUpdate) {
+    byId("update-banner-title").textContent = data.updateVersion ? `Доступна новая версия ${data.updateVersion}` : "Доступно обновление";
+    byId("update-notes").textContent = data.updateNotes || "Улучшения, исправления и новые возможности.";
+    byId("update-banner-status").textContent = data.updateDownloading ? (data.updateStatus || "Загрузка…") : "";
+    byId("update-banner-btn").disabled = !!data.updateDownloading;
+    byId("update-banner-btn").textContent = updateActionLabel;
+  }
   document.querySelectorAll("[data-bubble]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.bubble === data.bubbleStyle)));
+  byId("bubble-constructed").hidden = !data.hasConstructedBubble;
   byId("bubble-custom").hidden = !data.hasCustomBubble;
   for (const id of ["model", "editor-model"]) updateOptions(byId(id), data.models);
   updateOptions(byId("mode"), data.modes);
@@ -336,7 +350,8 @@ document.querySelectorAll("[name=room-mode]").forEach(radio => radio.addEventLis
 }));
 byId("model").onchange = () => preview(byId("model").value);
 byId("editor-model").onchange = openEditor;
-byId("editor-tab").onclick = () => { showSection(true); if (byId("constructor").hidden) byId("constructor-open").click(); };
+byId("editor-tab").onclick = () => { showSection(true); if (byId("constructor").hidden && byId("bubble-constructor").hidden) window.setEditorMode?.("pet"); };
+byId("open-bubble-constructor")?.addEventListener("click", () => { showSection(true); window.setEditorMode?.("bubble"); });
 byId("room-tab").onclick = () => showSection(false);
 byId("settings-tab").onclick = () => {
   if (!editor.hidden) byId('model').value = byId('editor-model').value || byId('model').value;
@@ -349,7 +364,8 @@ byId("import-folder").onclick = () => perform("import-folder", {}, false);
 byId("logs-folder").onclick = () => perform("logs-folder", {}, false);
 byId("reset-positions").onclick = () => perform("reset-positions", {}, false);
 byId("check-update").onclick = () => perform("check-update", {}, false);
-byId("update-link").onclick = () => perform("open-update", {}, false);
+byId("update-link").onclick = () => perform(state?.canAutoUpdate ? "install-update" : "open-update", {}, false);
+byId("update-banner-btn").onclick = () => perform(state?.canAutoUpdate ? "install-update" : "open-update", {}, false);
 byId("bubble-image").onchange = async event => {
   const file = event.target.files[0];
   if (!file) return;

@@ -48,10 +48,43 @@ POSES = ("left", "right", "mouse2")
 def chat_text(value):
     if not isinstance(value, str):
         raise ValueError("Сообщение должно быть текстом")
-    value = ' '.join(value.split())
-    if not value or len(value) > 180 or not value.isprintable():
+    raw_lines = value.replace('\r\n', '\n').replace('\r', '\n').split('\n')
+    lines = [' '.join(line.split()) for line in raw_lines]
+    while lines and not lines[0]:
+        lines.pop(0)
+    while lines and not lines[-1]:
+        lines.pop()
+    if len(lines) > 6:
+        lines = lines[:6]
+    cleaned = '\n'.join(lines)
+    if not cleaned or len(cleaned) > 180 or not all(ch == '\n' or ch.isprintable() for ch in cleaned):
         raise ValueError("Введите сообщение длиной до 180 символов")
-    return value
+    return cleaned
+
+
+def sanitize_bubble(value):
+    """Validate and normalize a chat bubble style payload."""
+    if not isinstance(value, dict):
+        return None
+    style = value.get('style')
+    if style in ('cream', 'lavender', 'night'):
+        return {'style': style}
+    if style == 'custom':
+        digest = value.get('hash')
+        data = value.get('data')
+        if (isinstance(digest, str) and len(digest) == 16
+                and all(c in '0123456789abcdef' for c in digest)
+                and isinstance(data, str) and 0 < len(data) <= 24000):
+            return {'style': 'custom', 'hash': digest, 'data': data}
+    if style == 'constructed':
+        try:
+            from bubble_render import MAX_DESIGN_JSON, sanitize_bubble_spec
+            spec = sanitize_bubble_spec(value.get('spec'))
+            if len(json.dumps(spec, ensure_ascii=True, separators=(',', ':'))) <= MAX_DESIGN_JSON:
+                return {'style': 'constructed', 'spec': spec}
+        except (ImportError, ValueError, TypeError):
+            pass
+    return None
 
 
 def chat_messages(value):
@@ -65,7 +98,11 @@ def chat_messages(value):
             stamp = msg.get('time')
             if type(stamp) not in (int, float) or not 0 <= stamp < 2**53:
                 continue
-            result.append(dict(id=msg['id'], text=chat_text(msg.get('text')), time=stamp))
+            entry = dict(id=msg['id'], text=chat_text(msg.get('text')), time=stamp)
+            bubble = sanitize_bubble(msg.get('bubble'))
+            if bubble is not None:
+                entry['bubble'] = bubble
+            result.append(entry)
         except ValueError:
             continue
     return result
@@ -182,7 +219,11 @@ class Relay:
                             continue
                         if "chat" in msg:
                             text = chat_text(msg['chat'])
-                            user['chat'] = (user.get('chat', []) + [dict(id=uuid.uuid4().hex, text=text, time=time.time())])[-3:]
+                            entry = dict(id=uuid.uuid4().hex, text=text, time=time.time())
+                            bubble = sanitize_bubble(msg.get('bubble'))
+                            if bubble is not None:
+                                entry['bubble'] = bubble
+                            user['chat'] = (user.get('chat', []) + [entry])[-3:]
                         elif "move" in msg:
                             user["cursor"] = _cursor(msg["move"])
                         elif msg.get("tap") in POSES:
@@ -314,13 +355,17 @@ class Client:
             except queue.Full:
                 pass
 
-    def chat(self, text):
+    def chat(self, text, bubble=None):
         text = chat_text(text)
         if self._closed:
             raise ConnectionError("Нет подключения к комнате")
         if not self.chat_supported:
             raise ValueError('Хозяину локальной комнаты нужно обновить BongoParty для чата')
-        self._outgoing.put_nowait({'chat': text})
+        payload = {'chat': text}
+        clean_bubble = sanitize_bubble(bubble)
+        if clean_bubble is not None:
+            payload['bubble'] = clean_bubble
+        self._outgoing.put_nowait(payload)
 
     def send_asset(self, target, frame):
         if not self._closed:

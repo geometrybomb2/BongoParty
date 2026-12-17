@@ -192,13 +192,23 @@
     if (!event.repeat) trigger("key", `vk:${event.keyCode}`);
   };
   byId("pet-blink").onclick = () => { blinkEnd = performance.now() + 150; render(); };
-  byId("constructor-open").onclick = () => {
-    panel.hidden = !panel.hidden;
-    document.querySelectorAll(".legacy-editor").forEach(element => element.hidden = !panel.hidden);
-    byId("constructor-open").textContent = panel.hidden ? "Конструктор питомца" : "Вернуться к оформлению";
+  window.setEditorMode = function setEditorMode(mode) {
+    const petPanel = panel;
+    const bubblePanel = byId("bubble-constructor");
+    const legacyEls = document.querySelectorAll(".legacy-editor");
+    petPanel.hidden = mode !== "pet";
+    if (bubblePanel) bubblePanel.hidden = mode !== "bubble";
+    legacyEls.forEach(element => { element.hidden = mode !== "legacy"; });
+    byId("constructor-open").setAttribute("aria-pressed", String(mode === "pet"));
+    byId("bubble-constructor-open")?.setAttribute("aria-pressed", String(mode === "bubble"));
+    byId("legacy-editor-open")?.setAttribute("aria-pressed", String(mode === "legacy"));
     clearInterval(timer);
-    if (!panel.hidden) { render(); timer = setInterval(render, 33); }
+    if (mode === "pet") { render(); timer = setInterval(render, 33); }
+    window.onBubbleConstructorModeChange?.(mode);
   };
+  byId("constructor-open").onclick = () => window.setEditorMode("pet");
+  byId("bubble-constructor-open")?.addEventListener("click", () => window.setEditorMode("bubble"));
+  byId("legacy-editor-open")?.addEventListener("click", () => window.setEditorMode("legacy"));
   byId("pet-new").onclick = () => { revision++; records=[]; afkFrames=[]; afkPreview=false; afkFiles.value=""; updateAfkCount(); name.value=""; status.textContent=""; redraw(); };
   byId("pet-add").onclick = () => {
     if (records.length >= 32) return;

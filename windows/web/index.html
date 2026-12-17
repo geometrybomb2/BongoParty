@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="style.css">
   <script defer src="main.js"></script>
   <script defer src="constructor.js"></script>
+  <script defer src="bubble_constructor.js"></script>
 </head>
 <body>
   <header class="masthead">
@@ -15,6 +16,16 @@
     <button class="quiet" id="close" type="button">Свернуть в трей</button>
   </header>
   <main>
+    <aside id="update-banner" class="update-banner" hidden>
+      <div class="update-banner-copy">
+        <strong id="update-banner-title">Доступно обновление</strong>
+        <p id="update-notes" class="update-notes"></p>
+      </div>
+      <div class="update-banner-actions">
+        <span id="update-banner-status" class="update-banner-status"></span>
+        <button type="button" class="primary" id="update-banner-btn">Обновить</button>
+      </div>
+    </aside>
     <nav class="tabs" aria-label="Разделы">
       <button id="room-tab" type="button" aria-controls="room" aria-selected="true">Комната</button>
       <button id="editor-tab" type="button" aria-controls="editor" aria-selected="false">Редактор</button>
@@ -63,13 +74,23 @@
             <button type="button" data-bubble="cream"><span class="bubble-example"><img src="bubbles/cream.png" alt=""><span>Привет!</span></span><small>Сливочный</small></button>
             <button type="button" data-bubble="lavender"><span class="bubble-example"><img src="bubbles/lavender.png" alt=""><span>Привет!</span></span><small>Лавандовый</small></button>
             <button type="button" data-bubble="night"><span class="bubble-example night"><img src="bubbles/night.png" alt=""><span>Привет!</span></span><small>Ночной</small></button>
-          </div><label>Своя картинка<input id="bubble-image" type="file" accept="image/png,image/webp,image/jpeg"></label><button type="button" id="bubble-custom" hidden>Использовать свою картинку</button>
+            <button type="button" data-bubble="constructed" id="bubble-constructed" hidden><span class="bubble-example night"><span>Свой</span></span><small>Конструктор</small></button>
+          </div>
+          <div class="buttons">
+            <button type="button" id="open-bubble-constructor">Открыть конструктор пузырька</button>
+            <button type="button" id="bubble-custom" hidden>Использовать свою картинку</button>
+          </div>
+          <label>Своя картинка<input id="bubble-image" type="file" accept="image/png,image/webp,image/jpeg"></label>
         </div></div>
         <div class="settings-section"><h3>Файлы и помощь</h3><div class="buttons"><button type="button" id="reset-positions">Вернуть питомцев на экран</button><button type="button" id="models-folder">Созданные модели</button><button type="button" id="import-folder">Папка импорта</button><button type="button" id="logs-folder">Журнал комнаты</button><button type="button" id="linux-quit" hidden>Завершить BongoParty</button></div></div>
       </div>
     </section>
     <section id="editor" class="panel editor" hidden>
-      <div class="wide constructor-bar"><button id="constructor-open" type="button">Конструктор питомца</button></div>
+      <div class="wide constructor-bar" role="tablist" aria-label="Режимы редактора">
+        <button id="constructor-open" type="button" aria-pressed="false">Конструктор питомца</button>
+        <button id="bubble-constructor-open" type="button" aria-pressed="false">Конструктор пузырька</button>
+        <button id="legacy-editor-open" type="button" aria-pressed="true">Слои питомца</button>
+      </div>
       <section id="constructor" class="wide" hidden>
         <div class="constructor-heading"><div><h2>Конструктор питомца</h2><p>Собери персонажа из слоёв и настрой его реакции</p></div><div class="buttons constructor-actions">
               <button id="pet-new" type="button">С нуля</button><button id="pet-load" type="button">Загрузить выбранного</button><button id="pet-jane" type="button">Пример Джейн</button>
@@ -98,6 +119,135 @@
             <div id="pet-layers"></div>
           </div>
           <aside id="afk-column"></aside>
+        </div>
+      </section>
+      <section id="bubble-constructor" class="wide" hidden>
+        <div class="constructor-heading">
+          <div>
+            <h2>Конструктор пузырька</h2>
+            <p>Настрой рамку, 9-slice, уголки и стикеры с синхронизацией по комнате</p>
+          </div>
+          <div class="bc-top-actions">
+            <span id="bc-payload-badge" class="bc-badge">~0 Б JSON</span>
+            <button id="bc-save" type="button" class="primary">Сохранить и применить</button>
+          </div>
+        </div>
+        <div class="bc-presets-row">
+          <span class="bc-label">Пресеты:</span>
+          <div id="bc-presets" class="buttons"></div>
+        </div>
+        <p id="bc-status" class="status" role="status" aria-live="polite"></p>
+        <div class="bc-grid">
+          <div class="bc-col">
+            <h3>Основа и текст</h3>
+            <div class="bc-seg">
+              <button id="bc-frame-vector" type="button" aria-pressed="true">Вектор</button>
+              <button id="bc-frame-9slice" type="button" aria-pressed="false">9-Slice PNG</button>
+            </div>
+            <div id="bc-vector-fields" class="fields">
+              <label>Цвет фона<input id="bc-bg" type="color" value="#282d4d"></label>
+              <label>Обводка<input id="bc-border-color" type="color" value="#8b95d6"></label>
+              <label class="wide">Непрозрачность фона <output id="bc-alpha-val">96%</output><input id="bc-alpha" type="range" min="15" max="100" value="96"></label>
+              <label>Толщина рамки <output id="bc-bw-val">2px</output><input id="bc-bw" type="range" min="0" max="6" value="2"></label>
+              <label>Скругление <output id="bc-radius-val">18px</output><input id="bc-radius" type="range" min="0" max="28" value="18"></label>
+              <label class="wide bc-check"><span>Тень пузырька</span><input id="bc-shadow" type="checkbox" checked></label>
+            </div>
+            <div id="bc-9slice-fields" class="fields" hidden>
+              <div class="wide buttons">
+                <button id="bc-demo-9slice" type="button">Демо-рамка</button>
+                <label class="button">Загрузить PNG 9-slice<input id="bc-upload-9slice" class="visually-hidden" type="file" accept="image/png,image/webp,image/jpeg"></label>
+              </div>
+              <label class="wide">Отступ 9-slice <output id="bc-slice-val">24px</output><input id="bc-slice" type="range" min="6" max="40" value="24"></label>
+            </div>
+            <div class="fields">
+              <label>Хвостик<select id="bc-tail-style"><option value="triangle">Треугольник</option><option value="rounded">Закруглённый</option><option value="thought">Мысли</option><option value="none">Нет</option></select></label>
+              <label>Позиция хвоста<select id="bc-tail-pos"><option value="left">Слева</option><option value="center">Центр</option><option value="right">Справа</option></select></label>
+              <label class="wide">Цвет текста<input id="bc-text-color" type="color" value="#f3efff"></label>
+              <label class="wide">Размер шрифта <output id="bc-font-val">14px</output><input id="bc-font" type="range" min="12" max="18" value="14"></label>
+              <label>Поля X <output id="bc-padx-val">16px</output><input id="bc-padx" type="range" min="8" max="28" value="16"></label>
+              <label>Поля Y <output id="bc-pady-val">11px</output><input id="bc-pady" type="range" min="6" max="24" value="11"></label>
+              <label class="wide">Макс. ширина <output id="bc-width-val">260px</output><input id="bc-width" type="range" min="180" max="320" step="4" value="260"></label>
+            </div>
+          </div>
+
+          <div class="bc-col bc-stage-col">
+            <div class="bc-stage-bar">
+              <div class="bc-seg">
+                <button id="bc-mode-preview" type="button" aria-pressed="true">Просмотр</button>
+                <button id="bc-mode-input" type="button" aria-pressed="false">Ввод внутри</button>
+              </div>
+              <label class="bc-check"><span>Якоря и сетка</span><input id="bc-guides" type="checkbox"></label>
+            </div>
+            <div id="bc-samples" class="buttons">
+              <button type="button" data-bc-sample="short">1 строка</button>
+              <button type="button" data-bc-sample="medium">3 строки</button>
+              <button type="button" data-bc-sample="long">6 строк</button>
+              <button type="button" data-bc-sample="unbroken">Без пробелов</button>
+            </div>
+            <div id="bc-stage" class="canvas bc-stage">
+              <div id="bc-bubble-wrap" class="bc-bubble-wrap">
+                <div id="bc-bubble-shell" class="bc-bubble-shell">
+                  <div id="bc-layers-back" class="bc-layers-box"></div>
+                  <div id="bc-bubble-bg" class="bc-bubble-bg">
+                    <div id="bc-text-preview" class="bc-text-preview"></div>
+                    <textarea id="bc-text-input" class="bc-text-input" rows="2" hidden placeholder="Напиши сообщение (Shift+Enter — новая строка)..."></textarea>
+                  </div>
+                  <div id="bc-layers-front" class="bc-layers-box"></div>
+                  <div id="bc-guides-overlay" class="bc-guides-overlay" hidden></div>
+                  <div id="bc-tail-preview" class="bc-tail-preview"></div>
+                </div>
+              </div>
+              <div class="bc-pet-dummy">
+                <svg width="144" height="96" viewBox="0 0 176 122" fill="none" aria-hidden="true">
+                  <path d="M14 103 L162 103 L170 116 L6 116 Z" fill="#6f7285" stroke="#232433" stroke-width="2.5"/>
+                  <path d="M62 105 L116 105 L122 113 L56 113 Z" fill="#d3d6e2" stroke="#232433" stroke-width="2"/>
+                  <path d="M56 76 C56 62 120 62 120 76 L124 103 L52 103 Z" fill="#4f566e" stroke="#232433" stroke-width="2.5"/>
+                  <path d="M46 46 L35 30 L57 34 Z" fill="#464d63" stroke="#232433" stroke-width="2.5"/>
+                  <path d="M130 46 L141 30 L119 34 Z" fill="#464d63" stroke="#232433" stroke-width="2.5"/>
+                  <ellipse cx="88" cy="41" rx="37" ry="30" fill="#464d63" stroke="#232433" stroke-width="2.5"/>
+                  <ellipse cx="88" cy="46" rx="25" ry="20" fill="#efd0ca" stroke="#232433" stroke-width="2"/>
+                  <circle cx="76" cy="47" r="4.5" fill="#232433"/>
+                  <circle cx="100" cy="47" r="4.5" fill="#232433"/>
+                  <path d="M84 52 Q86 55 88 52 Q90 55 92 52" stroke="#232433" stroke-width="1.8" fill="none"/>
+                </svg>
+                <div class="bc-pet-badge">Твой питомец</div>
+              </div>
+            </div>
+            <p class="status">Тяни стикер прямо на пузырьке или меняй порядок слоёв справа.</p>
+          </div>
+
+          <div class="bc-col">
+            <div class="editor-head">
+              <h3>Слои и уголки</h3>
+              <span id="bc-layers-count" class="bc-badge">0</span>
+            </div>
+            <div id="bc-layers-list" class="bc-layers-list"></div>
+            <div class="bc-add-box">
+              <span class="bc-label">+ Добавить уголок / стикер</span>
+              <div id="bc-sticker-palette" class="bc-palette"></div>
+              <label class="button bc-upload-btn">Загрузить PNG стикер<input id="bc-sticker-upload" class="visually-hidden" type="file" accept="image/png,image/webp,image/svg+xml"></label>
+            </div>
+            <div id="bc-layer-inspector" class="bc-inspector">
+              <div class="editor-head">
+                <strong>Настройка слоя</strong>
+                <span id="bc-selected-name" class="bc-selected-name"></span>
+              </div>
+              <p id="bc-inspector-empty" hidden>Выберите или добавьте слой.</p>
+              <div id="bc-inspector-fields">
+                <span class="bc-label">Точка привязки (якорь 3×3)</span>
+                <div id="bc-anchor-grid" class="bc-anchor-grid"></div>
+                <div class="fields">
+                  <label>Цвет стикера<input id="bc-layer-color" type="color" value="#9da8ec"></label>
+                  <label>Порядок<select id="bc-layer-z"><option value="front">Поверх рамки</option><option value="back">За текстом</option></select></label>
+                  <label>Смещение X <output id="bc-ox-val">0px</output><input id="bc-ox" type="range" min="-40" max="40" value="0"></label>
+                  <label>Смещение Y <output id="bc-oy-val">0px</output><input id="bc-oy" type="range" min="-40" max="40" value="0"></label>
+                  <label>Размер <output id="bc-lsize-val">24px</output><input id="bc-lsize" type="range" min="12" max="56" value="24"></label>
+                  <label>Поворот <output id="bc-lrot-val">0°</output><input id="bc-lrot" type="range" min="-180" max="180" step="5" value="0"></label>
+                  <label class="wide">Прозрачность <output id="bc-lop-val">95%</output><input id="bc-lop" type="range" min="10" max="100" step="5" value="95"></label>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
       <div class="preview legacy-editor">

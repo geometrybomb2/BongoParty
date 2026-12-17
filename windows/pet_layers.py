@@ -95,21 +95,32 @@ def draw_layer(canvas, image, layer, cursor=(0, 0), progress=0, active=False, ca
     canvas.alpha_composite(picture, (round(width*x-target_width/2), round(height*y-target_height/2)))
 
 
+def _load_scaled_png(path, error_message):
+    with Image.open(path, formats=('PNG',)) as image:
+        if max(image.size) > 1024:
+            raise ValueError(error_message)
+        rgba = image.convert('RGBA')
+        if max(rgba.size) > 640:
+            rgba.thumbnail((640, 640), Image.Resampling.LANCZOS)
+        return rgba
+
+
 def load_images(model_path, document):
     images = {}
-    for layer in validate(document)['layers']:
+    parsed = validate(document)
+    for layer in parsed['layers']:
         for name in (layer['image'], layer['alternate']):
             if name and name not in images:
-                with Image.open(image_path(model_path, name), formats=('PNG',)) as image:
-                    if max(image.size) > 1024:
-                        raise ValueError('Изображение слоя слишком большое')
-                    images[name] = image.convert('RGBA')
-    for name in (validate(document).get('afk') or {}).get('frames', []):
+                images[name] = _load_scaled_png(
+                    image_path(model_path, name),
+                    'Изображение слоя слишком большое',
+                )
+    for name in (parsed.get('afk') or {}).get('frames', []):
         if name not in images:
-            with Image.open(image_path(model_path, name), formats=('PNG',)) as image:
-                if max(image.size) > 1024:
-                    raise ValueError('Изображение кадра АФК слишком большое')
-                images[name] = image.convert('RGBA')
+            images[name] = _load_scaled_png(
+                image_path(model_path, name),
+                'Изображение кадра АФК слишком большое',
+            )
     return images
 
 
@@ -156,6 +167,35 @@ class LayerState:
         if now >= self.next_blink:
             self.blink_end = now + .15
             self.next_blink = self.blink_end + max(.1, self.random_delay())
+
+    def frame_signature(self, size, now, cursor=(0, 0)):
+        """Return a compact hashable key representing the current rendered pet frame."""
+        self.update_blink(now)
+        afk = self.document.get('afk')
+        if afk and afk['enabled'] and now - self.last_activity >= 900:
+            index = int((now - self.last_activity - 900) / afk['interval']) % len(afk['frames'])
+            return ('afk', tuple(size), index)
+        cx = round(float(cursor[0]), 2)
+        cy = round(float(cursor[1]), 2)
+        states = []
+        has_cursor_layer = False
+        for index, layer in enumerate(self.document['layers']):
+            active = (
+                bool(self.toggles & (1 << index))
+                if layer['mode'] == 'toggle'
+                else now < self.blink_end
+                if layer['trigger'] == 'blink'
+                else now < self.until[index]
+            )
+            if layer['trigger'] == 'cursor':
+                has_cursor_layer = True
+            step = 0
+            if active and layer['mode'] == 'move':
+                elapsed = (now - self.started[index]) / layer['duration']
+                progress = max(0.0, 1.0 - abs(2.0 * elapsed - 1.0))
+                step = round(progress * 20)
+            states.append((active, step))
+        return ('layers', tuple(size), (cx, cy) if has_cursor_layer else None, tuple(states))
 
     def render(self, images, size, now, cursor=(0, 0)):
         self.update_blink(now)

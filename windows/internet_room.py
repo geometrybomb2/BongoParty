@@ -17,7 +17,7 @@ from cryptography.exceptions import InvalidSignature, InvalidTag
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from network import ASSET_LIMIT, ROOM_LIMIT, _label, chat_text, chat_messages
+from network import ASSET_LIMIT, ROOM_LIMIT, _label, chat_text, chat_messages, sanitize_bubble
 from diagnostics import event, error_details
 
 BROKER = "demo.elxmqtt.ru"
@@ -328,12 +328,16 @@ class InternetClient:
                 self._dirty = True
                 self._notify()
 
-    def chat(self, text):
+    def chat(self, text, bubble=None):
         text = chat_text(text)
+        entry = dict(id=secrets.token_hex(16), text=text, time=time.time())
+        clean_bubble = sanitize_bubble(bubble)
+        if clean_bubble is not None:
+            entry['bubble'] = clean_bubble
         with self._lock:
             if self._failure or self._closed.is_set():
                 raise ConnectionError("Нет подключения к комнате")
-            self._own['chat'] = (self._own.get('chat', []) + [dict(id=secrets.token_hex(16), text=text, time=time.time())])[-3:]
+            self._own['chat'] = (self._own.get('chat', []) + [entry])[-3:]
             self._dirty = True
             self._notify()
 

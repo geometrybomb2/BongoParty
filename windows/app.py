@@ -337,8 +337,11 @@ class Pet:
     def position_windows(self):
         self.place_window(self.win, 172, 30, self.x + (self.width - 172)//2, self.y+self.height-2)
         self.place_window(self.hit, self.width, self.height, self.x, self.y)
-        for index, (_, window) in enumerate(self.chat_entries):
-            self.place_window(window, 250, 58, self.x + (self.width - 250)//2, self.y - 62 * (len(self.chat_entries) - index))
+        top = self.y - 4
+        for _, window, bwidth, bheight in reversed(self.chat_entries):
+            top -= bheight
+            self.place_window(window, bwidth, bheight, self.x + (self.width - bwidth)//2, top)
+            top -= 4
         if self.fallback:
             self.place_window(self.fallback, self.width, self.height, self.x, self.y)
 
@@ -440,7 +443,7 @@ class Pet:
                 self.seen_chat.add(msg['id'])
                 age = time.time() - msg['time']
                 if -15 <= age < 15:
-                    self.add_bubble(msg['text'], 15 - max(0, age))
+                    self.add_bubble(msg['text'], 15 - max(0, age), msg.get('bubble'))
         if self.proc and self.proc.poll() is not None:
             if not self.renderer:
                 self.proc.stdin.close()
@@ -472,30 +475,68 @@ class Pet:
                 self.last = self.root.after(130, lambda: self.icon.configure(text="🐱"))
         self.count = info['count']
 
-    def add_bubble(self, text, duration=15):
+    def add_bubble(self, text, duration=15, bubble_info=None):
         bubble = tk.Toplevel(self.root)
         bubble.overrideredirect(True)
         bubble.attributes('-topmost', True)
         import webui
-        background, color = webui.bubble_image_path()
-        bubble.attributes('-transparentcolor', '#010203')
-        label = tk.Label(bubble, text=text, wraplength=220, justify='center', bg='#010203', fg=color, font=('Segoe UI', 10), borderwidth=0)
         from PIL import Image, ImageTk
-        if background.is_file():
-            try:
-                label.image = ImageTk.PhotoImage(Image.open(background).convert('RGBA').resize((250, 58)))
-                label.configure(image=label.image, compound='center')
-            except (OSError, ValueError):
-                pass
-        label.pack(fill='both', expand=True)
-        self.chat_entries.append((time.monotonic() + duration, bubble))
+        kind, *resolved = webui.resolve_bubble_render(bubble_info)
+        bubble.attributes('-transparentcolor', '#010203')
+        bubble.configure(bg='#010203')
+        canvas = tk.Canvas(bubble, width=250, height=58, bg='#010203', highlightthickness=0, borderwidth=0)
+
+        if kind == 'spec':
+            from bubble_render import render_bubble_background
+            spec = resolved[0]
+            pt = max(9, round(spec['fontSize'] * 0.75))
+            wrap_w = max(100, spec['maxWidth'] - 2 * spec['padX'])
+            text_id = canvas.create_text(
+                0, 0, text=text, width=wrap_w, justify='center', anchor='nw',
+                fill=spec['textColor'], font=('Segoe UI', pt),
+            )
+            bbox = canvas.bbox(text_id)
+            text_w = min(wrap_w, max(40, (bbox[2] - bbox[0]) if bbox else 40))
+            text_h = max(18, min(190, (bbox[3] - bbox[1]) if bbox else 18))
+            img, (tx, ty, tw, th) = render_bubble_background(spec, text_w, text_h, opaque_chroma='#010203')
+            bwidth, bheight = img.width, img.height
+            canvas.config(width=bwidth, height=bheight)
+            canvas.itemconfigure(text_id, anchor='n')
+            canvas.coords(text_id, tx + tw // 2, ty + max(0, (th - text_h) // 2))
+            bubble._bg_image = ImageTk.PhotoImage(img)
+            bg_id = canvas.create_image(0, 0, anchor='nw', image=bubble._bg_image)
+            canvas.tag_lower(bg_id)
+        else:
+            background, color = resolved
+            bwidth = 250
+            text_id = canvas.create_text(
+                125, 0, text=text, width=200, justify='center', anchor='n',
+                fill=color, font=('Segoe UI', 10),
+            )
+            bbox = canvas.bbox(text_id)
+            text_h = (bbox[3] - bbox[1]) if bbox else 18
+            bheight = max(58, min(210, text_h + 28))
+            canvas.config(height=bheight)
+            canvas.coords(text_id, 125, max(10, (bheight - 8 - text_h) // 2))
+            if background.is_file():
+                try:
+                    bubble._bg_image = ImageTk.PhotoImage(
+                        Image.open(background).convert('RGBA').resize((250, bheight), Image.Resampling.LANCZOS)
+                    )
+                    bg_id = canvas.create_image(0, 0, anchor='nw', image=bubble._bg_image)
+                    canvas.tag_lower(bg_id)
+                except (OSError, ValueError):
+                    pass
+
+        canvas.pack(fill='both', expand=True)
+        self.chat_entries.append((time.monotonic() + duration, bubble, bwidth, bheight))
         while len(self.chat_entries) > 3:
             self.chat_entries.pop(0)[1].destroy()
         self.position_windows()
         self.root.after(max(1, int(duration * 1000)), lambda: self.expire_bubble(bubble))
 
     def expire_bubble(self, bubble):
-        self.chat_entries = [(end, win) for end, win in self.chat_entries if win != bubble]
+        self.chat_entries = [(end, win, w, h) for end, win, w, h in self.chat_entries if win != bubble]
         try:
             if bubble.winfo_exists():
                 bubble.destroy()
@@ -505,7 +546,7 @@ class Pet:
             pass
 
     def close(self):
-        for _, bubble in self.chat_entries:
+        for _, bubble, _, _ in self.chat_entries:
             bubble.destroy()
         self.hit.destroy()
         if self.last:
@@ -553,6 +594,7 @@ class App:
         self.members = []
         self.asset_errors = set()
         self.pets = {}
+        self.chat_input_window = None
         self.models = {}
         self.model_ids = {}
         self.identities = {}
@@ -836,7 +878,7 @@ class App:
             pet.hit.withdraw()
             if pet.fallback:
                 pet.fallback.withdraw()
-        for _, bubble in pet.chat_entries:
+        for _, bubble, _ in pet.chat_entries:
             bubble.deiconify() if self.pets_visible else bubble.withdraw()
 
     def set_opacity(self, value):
@@ -945,21 +987,149 @@ class App:
                 self.apply_pet_options(self.pets[uid])
             self.pets[uid].position_key = position_key
             self.pets[uid].on_move = lambda x, y, key=position_key: self.remember_position(key, x, y)
-            self.pets[uid].on_chat = self.ask_chat
+            self.pets[uid].on_chat = lambda p=self.pets[uid]: self.ask_chat(p)
             self.pets[uid].update(p)
 
-    def ask_chat(self):
+    def close_chat_input(self):
+        if self.chat_input_window is not None:
+            win = self.chat_input_window
+            self.chat_input_window = None
+            try:
+                if win.winfo_exists():
+                    win.destroy()
+            except tk.TclError:
+                pass
+
+    def ask_chat(self, pet=None):
         if not self.client or self.game_mode:
             return
-        from tkinter import simpledialog
-        text = simpledialog.askstring('BongoParty', 'Сообщение в комнату (до 180 символов):', parent=self.root)
-        if text is not None:
+        self.close_chat_input()
+        if pet is None:
+            pet = self.pets.get(getattr(self.client, "id", None)) or next(iter(self.pets.values()), None)
+        if pet is None:
+            return
+
+        import webui
+        from PIL import Image, ImageTk
+        kind, *resolved = webui.resolve_bubble_render(None)
+        win = tk.Toplevel(self.root)
+        win.overrideredirect(True)
+        win.attributes('-topmost', True)
+        win.attributes('-transparentcolor', '#010203')
+        win.configure(bg='#010203')
+
+        canvas = tk.Canvas(win, width=250, height=58, bg='#010203', highlightthickness=0, borderwidth=0)
+        canvas.pack(fill='both', expand=True)
+
+        spec = resolved[0] if kind == 'spec' else None
+        src_bg = None
+        if spec is not None:
+            from bubble_render import render_bubble_background
+            color = spec['textColor']
+            entry_bg = spec['bg']
+            pt = max(9, round(spec['fontSize'] * 0.75))
+            wrap_w = max(120, min(260, spec['maxWidth'] - 2 * spec['padX']))
+        else:
+            background, color = resolved
+            entry_bg = '#fcf5e6'
+            pt = 10
+            wrap_w = 204
+            if background.is_file():
+                try:
+                    src_bg = Image.open(background).convert('RGBA')
+                    r, g, b, a = src_bg.getpixel((src_bg.width // 2, src_bg.height // 2))
+                    if a > 0:
+                        entry_bg = f'#{r:02x}{g:02x}{b:02x}'
+                except (OSError, ValueError):
+                    src_bg = None
+
+        text_widget = tk.Text(
+            win, wrap='word', bg=entry_bg, fg=color, insertbackground=color,
+            font=('Segoe UI', pt), relief='flat', borderwidth=0, highlightthickness=0, undo=False,
+        )
+        text_widget.tag_configure('center', justify='center')
+        line_h = max(18, round(pt * 1.45))
+        last_layout = {'dims': None}
+
+        def layout(_event=None):
+            if not win.winfo_exists():
+                return
+            raw = text_widget.get('1.0', 'end-1c')
+            trimmed = raw[:180]
+            if trimmed.count('\n') > 5:
+                trimmed = '\n'.join(trimmed.split('\n')[:6])
+            if trimmed != raw:
+                text_widget.delete('1.0', 'end')
+                text_widget.insert('1.0', trimmed)
+            text_widget.tag_add('center', '1.0', 'end')
+
             try:
-                self.client.chat(text)
-            except (ValueError, ConnectionError, queue.Full) as error:
-                self.status.set(str(error))
+                count = text_widget.count('1.0', 'end-1c', 'displaylines')
+                lines = int(count[0]) if count else len(trimmed.split('\n'))
+            except (tk.TclError, TypeError, ValueError):
+                lines = len(trimmed.split('\n'))
+            lines = max(1, min(6, lines))
+            inner_h = max(line_h, min(140, lines * line_h + 2))
+            if last_layout['dims'] == inner_h:
+                return
+            last_layout['dims'] = inner_h
+
+            canvas.delete('bg')
+            if spec is not None:
+                img, (tx, ty, tw, th) = render_bubble_background(spec, wrap_w, inner_h, opaque_chroma='#010203')
+                bw, bh = img.width, img.height
+                canvas.config(width=bw, height=bh)
+                win._bubble_image = ImageTk.PhotoImage(img)
+                canvas.create_image(0, 0, anchor='nw', image=win._bubble_image, tags='bg')
+                text_widget.place(x=tx, y=ty + max(0, (th - inner_h) // 2), width=tw, height=inner_h)
+            else:
+                bw = 250
+                bh = max(58, min(190, inner_h + 28))
+                canvas.config(width=bw, height=bh)
+                if src_bg is not None:
+                    win._bubble_image = ImageTk.PhotoImage(src_bg.resize((bw, bh), Image.Resampling.LANCZOS))
+                    canvas.create_image(0, 0, anchor='nw', image=win._bubble_image, tags='bg')
+                else:
+                    canvas.create_rectangle(6, 4, bw - 6, bh - 10, fill=entry_bg, outline=color, tags='bg')
+                text_widget.place(x=23, y=max(10, (bh - 8 - inner_h) // 2), width=204, height=inner_h)
+
+            bubbles_h = sum(h + 4 for _, _, _, h in pet.chat_entries)
+            Pet.place_window(
+                win, bw, bh,
+                pet.x + (pet.width - bw) // 2,
+                pet.y - 4 - bubbles_h - bh,
+            )
+
+        def submit(_event=None):
+            text = text_widget.get('1.0', 'end-1c')
+            self.close_chat_input()
+            if text.strip():
+                try:
+                    self.client.chat(text, bubble=webui.bubble_payload())
+                except (ValueError, ConnectionError, queue.Full) as error:
+                    self.status.set(str(error))
+            return 'break'
+
+        def newline(_event=None):
+            raw = text_widget.get('1.0', 'end-1c')
+            if raw.count('\n') < 5 and len(raw) < 180:
+                text_widget.insert('insert', '\n')
+                layout()
+            return 'break'
+
+        text_widget.bind('<Return>', submit)
+        text_widget.bind('<Shift-Return>', newline)
+        text_widget.bind('<KeyRelease>', layout)
+        text_widget.bind('<Escape>', lambda _e: self.close_chat_input())
+        win.bind('<FocusOut>', lambda _e: self.root.after(50, lambda: self.close_chat_input() if win.winfo_exists() and win.focus_get() is None else None))
+
+        self.chat_input_window = win
+        layout()
+        win.focus_force()
+        text_widget.focus_set()
 
     def clear(self):
+        self.close_chat_input()
         for pet in self.pets.values(): pet.close()
         self.pets.clear()
         self.slots.clear()

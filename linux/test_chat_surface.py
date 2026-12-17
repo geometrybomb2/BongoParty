@@ -26,7 +26,16 @@ try:
     Image.new('RGBA', (30, 20), 'red').save(bp.DATA / 'bubble.png')
     surface.update_chat([dict(id='a' * 32, text='Привет!', time=time.time())], 1)
     assert len(surface.chat_entries) == 1
-    surface.update_chat([], 17)
+    from bubble_render import DEFAULT_BUBBLE_SPEC
+    surface.update_chat([dict(id='b' * 32, text='Строка 1\nСтрока 2', time=time.time(), bubble=dict(style='constructed', spec=DEFAULT_BUBBLE_SPEC))], 2)
+    assert len(surface.chat_entries) == 2
+    submitted = []
+    surface.open_chat_input(submitted.append)
+    assert isinstance(surface.input_bubble._textview, bp.Gtk.TextView)
+    surface.input_bubble._textview.get_buffer().set_text('Первая\nВторая')
+    surface.close_chat_input()
+    assert surface.input_bubble is None
+    surface.update_chat([], 18)
     assert not surface.chat_entries
     app.offer_update('v999.0.0')
     dialogs = [window for window in bp.Gtk.Window.list_toplevels() if isinstance(window, bp.Gtk.MessageDialog)]

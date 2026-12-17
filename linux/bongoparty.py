@@ -1,5 +1,6 @@
 import argparse
 import base64
+import gc
 import io
 import importlib.util
 import json
@@ -56,6 +57,14 @@ def save_json(path, value):
     temporary.replace(path)
 
 
+def pil_to_pixbuf(image):
+    rgba = image.convert("RGBA")
+    pixels = rgba.tobytes()
+    return GdkPixbuf.Pixbuf.new_from_bytes(
+        GLib.Bytes.new(pixels), GdkPixbuf.Colorspace.RGB, True, 8, *rgba.size, rgba.width * 4
+    )
+
+
 def png_uri(image):
     stream = io.BytesIO()
     image.save(stream, format="PNG")
@@ -84,10 +93,17 @@ class Surface:
         GtkLayerShell.set_keyboard_mode(self.window, GtkLayerShell.KeyboardMode.NONE)
         GtkLayerShell.set_anchor(self.window, GtkLayerShell.Edge.BOTTOM, True)
         GtkLayerShell.set_anchor(self.window, GtkLayerShell.Edge.RIGHT, True)
+        self.monitor_name = None
+        self.gdk_monitor = None
+        saved_mon_name = owner.saved_monitors.get(position_key) if hasattr(owner, "saved_monitors") else None
+        gdk_mon, mon_rect = owner.resolve_monitor(saved_mon_name) if hasattr(owner, "resolve_monitor") else (None, None)
+        if gdk_mon is not None:
+            self.set_monitor(gdk_mon, mon_rect["name"] if mon_rect else saved_mon_name)
+        max_w = int(mon_rect["width"]) if mon_rect else Gdk.Screen.get_default().get_width()
+        max_h = int(mon_rect["height"]) if mon_rect else Gdk.Screen.get_default().get_height()
         self.right, self.bottom = 12 + slot % 3 * 210, 12 + slot // 3 * 200
         saved = preferences.position(owner.saved_positions, position_key)
-        screen = Gdk.Screen.get_default()
-        if saved and 0 <= saved[0] < screen.get_width() and 0 <= saved[1] < screen.get_height():
+        if saved and 0 <= saved[0] < max_w and 0 <= saved[1] < max_h:
             self.right, self.bottom = saved
         self.place()
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -119,9 +135,17 @@ class Surface:
         self.drag_origin = None
         self.dragged = False
         self.previous = None
+        self.input_bubble = None
         self.draw(Image.new("RGBA", SIZE))
         self.window.show_all()
         self.options()
+
+    def set_monitor(self, gdk_mon, monitor_name=None):
+        if gdk_mon is not None and gdk_mon != self.gdk_monitor:
+            GtkLayerShell.set_monitor(self.window, gdk_mon)
+        self.gdk_monitor = gdk_mon
+        if monitor_name:
+            self.monitor_name = monitor_name
 
     def place(self):
         GtkLayerShell.set_margin(self.window, GtkLayerShell.Edge.RIGHT, self.right)
@@ -132,26 +156,73 @@ class Surface:
             self.owner.open_settings()
             return True
         if event.button == 1:
-            self.drag_origin = event.x, event.y, self.right, self.bottom
+            if self.input_bubble is not None:
+                self.close_chat_input()
+            hypr = getattr(self.owner, "hypr_cursor", None)
+            pt = hypr.cursor_xy() if hypr else None
+            if pt is not None:
+                mon = self.owner.current_monitor_rect(self)
+                win_w, win_h = self.window.get_size()
+                win_w = max(win_w, SIZE[0])
+                win_h = max(win_h, SIZE[1])
+                pet_x = mon["x"] + mon["width"] - self.right - win_w
+                pet_y = mon["y"] + mon["height"] - self.bottom - win_h
+                self.drag_origin = ("hypr", pt[0], pt[1], pt[0] - pet_x, pt[1] - pet_y)
+            else:
+                rx = getattr(event, "x_root", event.x)
+                ry = getattr(event, "y_root", event.y)
+                self.drag_origin = ("gtk", rx, ry, self.right, self.bottom)
             self.dragged = False
             return True
         return False
 
     def drag(self, _widget, event):
         if self.drag_origin and not self.owner.locked:
-            x, y, _, _ = self.drag_origin
-            if abs(x - event.x) + abs(y - event.y) > 3:
-                self.dragged = True
-            self.right = max(0, round(self.right + x - event.x))
-            self.bottom = max(0, round(self.bottom + y - event.y))
-            self.place()
+            if self.drag_origin[0] == "hypr":
+                _, start_cx, start_cy, grab_dx, grab_dy = self.drag_origin
+                pt = self.owner.hypr_cursor.cursor_xy()
+                if pt is None:
+                    return False
+                cx, cy = pt
+                if abs(cx - start_cx) + abs(cy - start_cy) > 3:
+                    self.dragged = True
+                target_x = cx - grab_dx
+                target_y = cy - grab_dy
+                mon = self.owner.hypr_cursor.monitor_at(cx, cy)
+                if mon:
+                    gdk_mon = self.owner.gdk_monitor_for(mon)
+                    if gdk_mon is not None:
+                        self.set_monitor(gdk_mon, mon["name"])
+                    win_w, win_h = self.window.get_size()
+                    win_w = max(win_w, SIZE[0])
+                    win_h = max(win_h, SIZE[1])
+                    max_r = max(0, round(mon["width"] - win_w))
+                    max_b = max(0, round(mon["height"] - win_h))
+                    self.right = max(0, min(max_r, round(mon["x"] + mon["width"] - (target_x + win_w))))
+                    self.bottom = max(0, min(max_b, round(mon["y"] + mon["height"] - (target_y + win_h))))
+                    self.place()
+            else:
+                if hasattr(event, "x_root") and hasattr(event, "y_root"):
+                    _, start_rx, start_ry, start_right, start_bottom = self.drag_origin
+                    if abs(event.x_root - start_rx) + abs(event.y_root - start_ry) > 3:
+                        self.dragged = True
+                    self.right = max(0, round(start_right + start_rx - event.x_root))
+                    self.bottom = max(0, round(start_bottom + start_ry - event.y_root))
+                else:
+                    _, start_x, start_y, _, _ = self.drag_origin
+                    if abs(start_x - event.x) + abs(start_y - event.y) > 3:
+                        self.dragged = True
+                    self.right = max(0, round(self.right + start_x - event.x))
+                    self.bottom = max(0, round(self.bottom + start_y - event.y))
+                self.place()
         return False
 
     def release(self, *_):
         if self.drag_origin is not None:
             if self.dragged:
-                self.owner.remember_position(self.position_key, self.right, self.bottom)
+                self.owner.remember_position(self.position_key, self.right, self.bottom, self.monitor_name)
             else:
+                self.owner.active_chat_surface = self
                 self.owner.ask_chat()
         self.drag_origin = None
 
@@ -159,24 +230,184 @@ class Surface:
         for msg in messages:
             if msg['id'] not in self.seen_chat:
                 self.seen_chat.add(msg['id'])
+                if len(self.seen_chat) > 128:
+                    recent = {m['id'] for m in messages}
+                    self.seen_chat = recent
                 age = time.time() - msg['time']
                 if -15 <= age < 15:
+                    kind, *resolved = webui.resolve_bubble_render(msg.get('bubble'))
                     label = Gtk.Label(label=msg['text'])
                     label.set_line_wrap(True)
-                    label.set_max_width_chars(28)
-                    label.get_style_context().add_class('chat-bubble')
-                    background, color = webui.bubble_image_path()
-                    if background.is_file():
-                        provider = Gtk.CssProvider()
-                        provider.load_from_data(('.chat-bubble { background-color: transparent; color: ' + color + '; background-image: url("' + background.as_uri() + '"); background-size: 100% 100%; }').encode())
-                        label.get_style_context().add_provider(provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
-                    self.bubbles.pack_start(label, False, False, 0)
-                    label.show()
-                    self.chat_entries.append((now + 15 - max(0, age), label))
+                    label.set_line_wrap_mode(2)
+                    label.set_justify(Gtk.Justification.CENTER)
+                    if kind == 'spec':
+                        from bubble_render import render_bubble_background
+                        spec = resolved[0]
+                        wrap_w = max(100, spec['maxWidth'] - 2 * spec['padX'])
+                        label.set_max_width_chars(max(12, round(wrap_w / max(7, spec['fontSize'] * 0.56))))
+                        lcss = Gtk.CssProvider()
+                        lcss.load_from_data((
+                            f"label {{ color: {spec['textColor']}; font-size: {spec['fontSize']}px; font-weight: 600; background: transparent; }}"
+                        ).encode())
+                        label.get_style_context().add_provider(lcss, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 2)
+                        _, nat_w = label.get_preferred_width()
+                        content_w = min(wrap_w, max(40, nat_w))
+                        _, nat_h = label.get_preferred_height_for_width(content_w)
+                        content_h = max(18, min(190, nat_h))
+                        bg_img, (tx, ty, tw, th) = render_bubble_background(spec, content_w, content_h)
+                        overlay = Gtk.Overlay()
+                        bg_widget = Gtk.Image.new_from_pixbuf(pil_to_pixbuf(bg_img))
+                        overlay.add(bg_widget)
+                        label.set_margin_start(tx)
+                        label.set_margin_end(max(0, bg_img.width - tx - tw))
+                        label.set_margin_top(ty)
+                        label.set_margin_bottom(max(0, bg_img.height - ty - th))
+                        label.set_halign(Gtk.Align.CENTER)
+                        label.set_valign(Gtk.Align.CENTER)
+                        overlay.add_overlay(label)
+                        self.bubbles.pack_start(overlay, False, False, 0)
+                        overlay.show_all()
+                        widget = overlay
+                    else:
+                        background, color = resolved
+                        label.set_max_width_chars(24)
+                        label.get_style_context().add_class('chat-bubble')
+                        if background.is_file():
+                            cache_key = (str(background), color)
+                            css_cache = getattr(self.owner, 'bubble_css_cache', None)
+                            provider = css_cache.get(cache_key) if css_cache is not None else None
+                            if provider is None:
+                                provider = Gtk.CssProvider()
+                                provider.load_from_data(('.chat-bubble { background-color: transparent; color: ' + color + '; background-image: url("' + background.as_uri() + '"); background-size: 100% 100%; }').encode())
+                                if css_cache is not None:
+                                    css_cache[cache_key] = provider
+                            label.get_style_context().add_provider(provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+                        self.bubbles.pack_start(label, False, False, 0)
+                        label.show()
+                        widget = label
+                    self.chat_entries.append((now + 15 - max(0, age), widget))
         while len(self.chat_entries) > 3:
             self.chat_entries.pop(0)[1].destroy()
         while self.chat_entries and self.chat_entries[0][0] <= now:
             self.chat_entries.pop(0)[1].destroy()
+
+    def close_chat_input(self):
+        if self.input_bubble is not None:
+            bubble = self.input_bubble
+            self.input_bubble = None
+            bubble.destroy()
+        GtkLayerShell.set_keyboard_mode(self.window, GtkLayerShell.KeyboardMode.NONE)
+
+    def open_chat_input(self, on_submit):
+        if self.input_bubble is not None:
+            self.input_bubble._entry.grab_focus()
+            return
+        kind, *resolved = webui.resolve_bubble_render(None)
+        textview = Gtk.TextView()
+        textview.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        textview.set_justification(Gtk.Justification.CENTER)
+        textview.set_accepts_tab(False)
+        buf = textview.get_buffer()
+
+        spec = resolved[0] if kind == 'spec' else None
+        if spec is not None:
+            from bubble_render import render_bubble_background
+            color = spec['textColor']
+            font_px = spec['fontSize']
+            wrap_w = max(120, min(250, spec['maxWidth'] - 2 * spec['padX']))
+            bubble = Gtk.Overlay()
+            bg_image = Gtk.Image()
+            bubble.add(bg_image)
+            bubble.add_overlay(textview)
+        else:
+            background, color = resolved
+            font_px = 14
+            wrap_w = 196
+            bubble = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+            bubble.get_style_context().add_class('chat-bubble')
+            bubble.get_style_context().add_class('chat-bubble-input')
+            if background.is_file():
+                cache_key = (str(background), color)
+                css_cache = getattr(self.owner, 'bubble_css_cache', None)
+                provider = css_cache.get(cache_key) if css_cache is not None else None
+                if provider is None:
+                    provider = Gtk.CssProvider()
+                    provider.load_from_data(('.chat-bubble { background-color: transparent; color: ' + color + '; background-image: url("' + background.as_uri() + '"); background-size: 100% 100%; }').encode())
+                    if css_cache is not None:
+                        css_cache[cache_key] = provider
+                bubble.get_style_context().add_provider(provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+            bubble.pack_start(textview, True, True, 4)
+
+        tv_css = Gtk.CssProvider()
+        tv_css.load_from_data((
+            f"textview, textview text {{ background: transparent; color: {color}; caret-color: {color}; font-size: {font_px}px; font-weight: bold; }}"
+        ).encode())
+        textview.get_style_context().add_provider(tv_css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 2)
+        bubble._textview = textview
+        bubble._entry = textview
+        self.input_bubble = bubble
+        self.bubbles.pack_end(bubble, False, False, 0)
+
+        guard = {'busy': False, 'last_h': None}
+
+        def refresh_layout(*_):
+            if guard['busy']:
+                return
+            guard['busy'] = True
+            try:
+                start, end = buf.get_bounds()
+                raw = buf.get_text(start, end, True)
+                trimmed = raw[:180]
+                if trimmed.count('\n') > 5:
+                    trimmed = '\n'.join(trimmed.split('\n')[:6])
+                if trimmed != raw:
+                    buf.set_text(trimmed)
+                _, nat_h = textview.get_preferred_height_for_width(wrap_w)
+                inner_h = max(22, min(145, nat_h))
+                if guard['last_h'] is None or abs(inner_h - guard['last_h']) >= 2:
+                    guard['last_h'] = inner_h
+                    if spec is not None:
+                        bg_img, (tx, ty, tw, th) = render_bubble_background(spec, wrap_w, inner_h)
+                        bg_image.set_from_pixbuf(pil_to_pixbuf(bg_img))
+                        textview.set_size_request(tw, inner_h)
+                        textview.set_margin_start(tx)
+                        textview.set_margin_end(max(0, bg_img.width - tx - tw))
+                        textview.set_margin_top(ty)
+                        textview.set_margin_bottom(max(0, bg_img.height - ty - th))
+                    else:
+                        textview.set_size_request(wrap_w, inner_h)
+            finally:
+                guard['busy'] = False
+
+        buf.connect("changed", refresh_layout)
+        refresh_layout()
+        bubble.show_all()
+
+        GtkLayerShell.set_keyboard_mode(self.window, GtkLayerShell.KeyboardMode.EXCLUSIVE)
+
+        def submit():
+            start, end = buf.get_bounds()
+            text = buf.get_text(start, end, True)
+            self.close_chat_input()
+            if text.strip():
+                on_submit(text)
+
+        def on_key(_widget, key_event):
+            if key_event.keyval == Gdk.KEY_Escape:
+                self.close_chat_input()
+                return True
+            if key_event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+                if key_event.state & Gdk.ModifierType.SHIFT_MASK:
+                    start, end = buf.get_bounds()
+                    raw = buf.get_text(start, end, True)
+                    return raw.count('\n') >= 5 or len(raw) >= 180
+                submit()
+                return True
+            return False
+
+        textview.connect("key-press-event", on_key)
+        textview.connect("focus-out-event", lambda *_: self.close_chat_input())
+        textview.grab_focus()
 
     def options(self):
         self.window.set_visible(self.owner.visible)
@@ -198,6 +429,10 @@ class Party(webui.DesktopUI):
         self.app = self
         from update_check import Checker
         self.updates = Checker()
+        self.pending_update = None
+        self.active_chat_surface = None
+        self.bubble_css_cache = {}
+        self.hypr_cursor = None
         self.token = secrets.token_urlsafe(24)
         self.actions = queue.Queue(24)
         self.start_results = queue.Queue()
@@ -225,6 +460,8 @@ class Party(webui.DesktopUI):
         self.hidden_models = set(self.saved_settings.get("hidden_models", []))
         positions = self.saved_settings.get("positions")
         self.saved_positions = positions if isinstance(positions, dict) else {}
+        monitors = self.saved_settings.get("monitors")
+        self.saved_monitors = monitors if isinstance(monitors, dict) else {}
         self.nick = preferences.string(self.saved_settings, "nick",
                                        preferences.string(self.saved, "nick", self.nick, 48), 48)
         self.mode = self.saved_settings.get("mode") if self.saved_settings.get("mode") in MODES else self.mode
@@ -263,6 +500,8 @@ class Party(webui.DesktopUI):
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         GLib.timeout_add(33, self.tick_logged)
         if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+            from hyprland import Cursor
+            self.hypr_cursor = Cursor()
             threading.Thread(target=self.follow_hyprland, daemon=True).start()
         else:
             self.status += " Глобальный курсор доступен в Hyprland."
@@ -285,51 +524,117 @@ class Party(webui.DesktopUI):
         if not settings.no_browser:
             self.open_settings()
 
+    def gdk_monitor_for(self, hypr_mon):
+        display = Gdk.Display.get_default()
+        if not display or not hypr_mon:
+            return None
+        count = display.get_n_monitors()
+        if count <= 0:
+            return None
+        name = (hypr_mon.get("name") or "").lower()
+        best = None
+        best_dist = None
+        for i in range(count):
+            mon = display.get_monitor(i)
+            model = (mon.get_model() or "").lower()
+            if name and model and (name == model or name in model):
+                return mon
+            geo = mon.get_geometry()
+            d = (abs(geo.x - hypr_mon["x"]) + abs(geo.y - hypr_mon["y"])
+                 + abs(geo.width - hypr_mon["width"]) + abs(geo.height - hypr_mon["height"]))
+            if best_dist is None or d < best_dist:
+                best_dist = d
+                best = mon
+        return best
+
+    def resolve_monitor(self, monitor_name=None):
+        if self.hypr_cursor:
+            screens = self.hypr_cursor.monitors()
+            if screens:
+                target = None
+                if monitor_name:
+                    target = next((m for m in screens if m["name"] == monitor_name), None)
+                if target is None:
+                    target = next((m for m in screens if m.get("focused")), screens[0])
+                return self.gdk_monitor_for(target), target
+        display = Gdk.Display.get_default()
+        if display and display.get_n_monitors() > 0:
+            mon = display.get_primary_monitor() or display.get_monitor(0)
+            geo = mon.get_geometry()
+            return mon, {"name": mon.get_model() or "", "x": geo.x, "y": geo.y, "width": geo.width, "height": geo.height}
+        screen = Gdk.Screen.get_default()
+        return None, {"name": "", "x": 0, "y": 0, "width": screen.get_width(), "height": screen.get_height()}
+
+    def current_monitor_rect(self, surface):
+        if self.hypr_cursor:
+            screens = self.hypr_cursor.monitors()
+            if screens:
+                if surface.monitor_name:
+                    found = next((m for m in screens if m["name"] == surface.monitor_name), None)
+                    if found:
+                        return found
+                return next((m for m in screens if m.get("focused")), screens[0])
+        _, rect = self.resolve_monitor(surface.monitor_name)
+        return rect
+
     def save_settings(self):
         data = dict(nick=self.nick, model=self.model, mode=self.mode, address=self.address,
                     code=self.code, visible=self.visible, locked=self.locked,
                     game_mode=self.game_mode, opacity=self.opacity, scale=self.scale,
-                    positions=self.saved_positions, hidden_models=sorted(self.hidden_models))
+                    positions=self.saved_positions, monitors=self.saved_monitors,
+                    hidden_models=sorted(self.hidden_models))
         try:
             preferences.save(self.settings_path, data)
         except OSError:
             self.status = "Не удалось сохранить настройки."
 
-    def remember_position(self, key, right, bottom):
+    def remember_position(self, key, right, bottom, monitor_name=None):
         self.saved_positions[key] = [right, bottom]
+        if monitor_name:
+            self.saved_monitors[key] = monitor_name
+        else:
+            self.saved_monitors.pop(key, None)
         self.save_settings()
 
     def ask_chat(self):
         if not self.client or self.game_mode:
             return
-        dialog = Gtk.Dialog(title='Сообщение в комнату', transient_for=self.settings_window, flags=0)
-        dialog.add_button('Отмена', Gtk.ResponseType.CANCEL)
-        dialog.add_button('Отправить', Gtk.ResponseType.OK)
-        entry = Gtk.Entry()
-        entry.set_max_length(180)
-        entry.set_activates_default(True)
-        dialog.set_default_response(Gtk.ResponseType.OK)
-        dialog.get_content_area().pack_start(entry, True, True, 10)
-        dialog.show_all()
-        if dialog.run() == Gtk.ResponseType.OK:
+        for pet in self.pets.values():
+            pet["surface"].close_chat_input()
+        surface = self.active_chat_surface
+        if surface is None:
+            own = self.pets.get(getattr(self.client, "id", None)) or next(iter(self.pets.values()), None)
+            surface = own["surface"] if own else None
+        if surface is None:
+            return
+
+        def submit(text):
             try:
-                self.client.chat(entry.get_text())
+                self.client.chat(text, bubble=webui.bubble_payload())
             except (ValueError, ConnectionError, queue.Full) as error:
                 self.status = str(error)
-        dialog.destroy()
+
+        surface.open_chat_input(submit)
 
     def reset_positions(self):
         self.saved_positions.clear()
-        screen = Gdk.Screen.get_default()
-        columns = max(1, screen.get_width() // 210)
+        self.saved_monitors.clear()
+        gdk_mon, mon = self.resolve_monitor(None)
+        width = int(mon["width"])
+        height = int(mon["height"])
+        columns = max(1, width // 210)
         for pet in self.pets.values():
             surface = pet["surface"]
+            if gdk_mon is not None:
+                surface.set_monitor(gdk_mon, mon["name"])
             row, column = divmod(pet["slot"], columns)
-            surface.right = min(max(0, screen.get_width() - 210), 12 + column * 210)
-            surface.bottom = min(max(0, screen.get_height() - 200), 12 + row * 200)
+            surface.right = min(max(0, width - 210), 12 + column * 210)
+            surface.bottom = min(max(0, height - 200), 12 + row * 200)
             surface.drag_origin = None
             surface.place()
             self.saved_positions[surface.position_key] = [surface.right, surface.bottom]
+            if surface.monitor_name:
+                self.saved_monitors[surface.position_key] = surface.monitor_name
         self.save_settings()
 
     def select_model(self, path):
@@ -360,9 +665,17 @@ class Party(webui.DesktopUI):
         if (self.tray and self.tray.available) or (self.pets and self.visible and not self.game_mode):
             self.settings_window = None
             window.destroy()
+            self.preview_cache.clear()
+            gc.collect()
         else:
             window.iconify()
         return True
+
+    def _on_update_ready(self, path):
+        self.pending_update = path
+
+    def start_auto_update(self):
+        return self.updates.download_installer(self._on_update_ready)
 
     def state(self):
         return dict(nick=self.nick, model=self.model, models=list(self.models), mode=self.mode,
@@ -372,7 +685,12 @@ class Party(webui.DesktopUI):
                     visible=self.visible, opacity=self.opacity, scale=self.scale,
                     locked=self.locked, gameMode=self.game_mode, autostart=webui.autostart_enabled(),
                     updateStatus=self.updates.message, updateAvailable=self.updates.available,
-                    bubbleStyle=webui.bubble_style(), hasCustomBubble=(DATA / 'bubble.png').is_file())
+                    canAutoUpdate=self.updates.can_auto_update(), updateDownloading=self.updates.downloading,
+                    updateProgress=self.updates.progress, updateNotes=getattr(self.updates, 'notes', ''),
+                    updateVersion=self.updates.latest,
+                    bubbleStyle=webui.bubble_style(), bubbleDesign=webui.bubble_design(),
+                    hasConstructedBubble=(DATA / 'bubble-design.json').is_file(),
+                    hasCustomBubble=(DATA / 'bubble.png').is_file())
 
     def dispatch(self, data):
         action = data.get("action")
@@ -385,11 +703,21 @@ class Party(webui.DesktopUI):
             from update_check import RELEASES
             webui.webbrowser.open(RELEASES)
             return self.state()
+        if action == 'install-update':
+            if self.updates.can_auto_update():
+                self.start_auto_update()
+            else:
+                from update_check import RELEASES
+                webui.webbrowser.open(RELEASES)
+            return self.state()
         if action == 'bubble-image':
             webui.save_bubble_image(data.get('image'))
             return self.state()
         if action == 'bubble-style':
             webui.set_bubble_style(data.get('style'))
+            return self.state()
+        if action == 'bubble-design-save':
+            webui.save_bubble_design(data.get('design'))
             return self.state()
         if action == 'reset-positions':
             self.reset_positions()
@@ -559,8 +887,10 @@ class Party(webui.DesktopUI):
         threading.Thread(target=connect, daemon=True).start()
 
     def follow_hyprland(self):
-        from hyprland import Cursor
-        cursor = Cursor()
+        cursor = self.hypr_cursor
+        if cursor is None:
+            from hyprland import Cursor
+            cursor = Cursor()
         while not self.stop.wait(.05):
             position = cursor.position()
             if position is not None:
@@ -580,10 +910,13 @@ class Party(webui.DesktopUI):
                 connection.close()
         self.share = self.client = self.relay = None
         for pet in self.pets.values():
+            pet["surface"].close_chat_input()
             pet["surface"].window.destroy()
         self.pets.clear()
+        self.preview_cache.clear()
         save_json(DATA/"count.json", self.count)
         self.status = "Вне комнаты."
+        gc.collect()
 
     def tick_logged(self):
         try:
@@ -593,6 +926,18 @@ class Party(webui.DesktopUI):
             raise
 
     def tick(self):
+        if self.pending_update is not None:
+            path = self.pending_update
+            self.pending_update = None
+            try:
+                from update_check import relaunch_appimage
+                relaunch_appimage(path)
+                GLib.idle_add(Gtk.main_quit)
+                return GLib.SOURCE_REMOVE
+            except OSError:
+                self.updates.downloading = False
+                self.updates.progress = None
+                self.updates.message = 'Не удалось перезапустить AppImage'
         release = self.updates.poll()
         if release:
             self.offer_update(release)
@@ -682,12 +1027,18 @@ class Party(webui.DesktopUI):
         dialog = Gtk.MessageDialog(transient_for=self.settings_window, modal=False,
                                    message_type=Gtk.MessageType.INFO, buttons=Gtk.ButtonsType.YES_NO,
                                    text='Доступно обновление BongoParty')
-        dialog.format_secondary_text(f'Доступна версия {release}. Открыть страницу загрузки?')
+        notes = getattr(self.updates, 'notes', '')
+        notes_block = f'\n\nЧто нового:\n{notes}' if notes else ''
+        prompt = 'Установить обновление сейчас?' if self.updates.can_auto_update() else 'Открыть страницу загрузки?'
+        dialog.format_secondary_text(f'Доступна версия {release}.{notes_block}\n\n{prompt}')
         def response(window, result):
             window.destroy()
             if result == Gtk.ResponseType.YES:
-                from update_check import RELEASES
-                webui.webbrowser.open(RELEASES)
+                if self.updates.can_auto_update():
+                    self.start_auto_update()
+                else:
+                    from update_check import RELEASES
+                    webui.webbrowser.open(RELEASES)
         dialog.connect('response', response)
         dialog.show_all()
 
@@ -730,6 +1081,7 @@ class Party(webui.DesktopUI):
         if path != pet["path"]:
             pet["path"] = path
             pet["live"] = None
+            pet["last_sig"] = None
             try:
                 document = read_document(path)
                 pet["anim"] = LayerState(document, now) if document else None
@@ -745,7 +1097,10 @@ class Party(webui.DesktopUI):
         cursor = player.get("cursor", self.cursor)
         if pet.get("anim"):
             pet["anim"].set_toggles(player.get("toggles", 0))
-            surface.draw(pet["anim"].render(pet["images"], size, now, cursor))
+            sig = pet["anim"].frame_signature(size, now, cursor)
+            if sig != pet.get("last_sig"):
+                surface.draw(pet["anim"].render(pet["images"], size, now, cursor))
+                pet["last_sig"] = sig
         elif pet.get("live"):
             live = pet["live"]
             if live.size != size:
@@ -789,7 +1144,7 @@ def main():
             dialog.destroy()
         parser.exit(1, message + "\n")
     css = Gtk.CssProvider()
-    css.load_from_data(b"window { background-color: transparent; } .pet-badge, .chat-bubble { background: #fcf5e6; border-radius: 14px; color: #82583e; padding: 5px 12px; font-weight: bold; } .chat-bubble { min-width: 180px; min-height: 36px; }")
+    css.load_from_data(b"window { background-color: transparent; } .pet-badge, .chat-bubble { background: #fcf5e6; border-radius: 14px; color: #82583e; padding: 5px 12px; font-weight: bold; } .chat-bubble { min-width: 180px; min-height: 36px; padding: 8px 16px 12px 16px; } .chat-bubble-input entry { background: transparent; border: none; box-shadow: none; font-weight: bold; padding: 0; min-height: 0; }")
     Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
     party = Party(options)
     print(party.url, flush=True)

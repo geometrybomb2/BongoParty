@@ -21,7 +21,9 @@ import webbrowser
 WEB = Path(__file__).with_name("web")
 DATA = Path(os.environ["LOCALAPPDATA"]) / "BongoCatParty"
 MAX_BODY = 90 * 1024 * 1024
-BUBBLE_STYLES = {'cream': '#6f4a35', 'lavender': '#5b3e78', 'night': '#f3efff', 'custom': '#654d42'}
+MAX_SYNCED_BUBBLE_B64 = 24000
+BUBBLE_STYLES = {'cream': '#6f4a35', 'lavender': '#5b3e78', 'night': '#f3efff', 'custom': '#654d42', 'constructed': '#f3efff'}
+_bubble_payload_cache = None
 
 
 def bubble_style():
@@ -33,15 +35,152 @@ def bubble_style():
 
 
 def set_bubble_style(value):
-    if not isinstance(value, str) or value not in BUBBLE_STYLES or (value == 'custom' and not (DATA / 'bubble.png').is_file()):
+    if not isinstance(value, str) or value not in BUBBLE_STYLES:
+        raise ValueError('Выберите доступный стиль пузырька')
+    if value == 'custom' and not (DATA / 'bubble.png').is_file():
         raise ValueError('Выберите доступный стиль пузырька')
     DATA.mkdir(parents=True, exist_ok=True)
     (DATA / 'bubble-style.json').write_text(json.dumps({'style': value}), 'utf-8')
 
 
+def bubble_design():
+    from bubble_render import DEFAULT_BUBBLE_SPEC, sanitize_bubble_spec
+    path = DATA / 'bubble-design.json'
+    if path.is_file():
+        try:
+            raw = json.loads(path.read_text('utf-8'))
+            return sanitize_bubble_spec(raw)
+        except (OSError, ValueError, TypeError):
+            pass
+    return json.loads(json.dumps(DEFAULT_BUBBLE_SPEC))
+
+
+def save_bubble_design(raw):
+    global _bubble_payload_cache
+    from bubble_render import sanitize_bubble_spec
+    spec = sanitize_bubble_spec(raw, compact_images=True)
+    DATA.mkdir(parents=True, exist_ok=True)
+    (DATA / 'bubble-design.json').write_text(json.dumps(spec, ensure_ascii=True), 'utf-8')
+    _bubble_payload_cache = None
+    set_bubble_style('constructed')
+    return spec
+
+
 def bubble_image_path():
     style = bubble_style()
+    if style == 'constructed':
+        style = 'night'
     return ((DATA / 'bubble.png') if style == 'custom' else (WEB / 'bubbles' / (style + '.png'))), BUBBLE_STYLES[style]
+
+
+def bubble_payload():
+    """Return a compact serializable bubble style (and image data for custom/constructed bubbles)."""
+    global _bubble_payload_cache
+    style = bubble_style()
+    if style == 'constructed':
+        return {'style': 'constructed', 'spec': bubble_design()}
+    if style != 'custom':
+        return {'style': style}
+    path = DATA / 'bubble.png'
+    if not path.is_file():
+        return {'style': 'cream'}
+    try:
+        stat = path.stat()
+        stamp = (str(path), stat.st_mtime_ns, stat.st_size)
+        if _bubble_payload_cache and _bubble_payload_cache[0] == stamp:
+            return dict(_bubble_payload_cache[1])
+        from io import BytesIO
+        from PIL import Image
+        with Image.open(path) as img:
+            img.load()
+            copy = img.convert('RGBA')
+        copy.thumbnail((280, 140), Image.Resampling.LANCZOS)
+        encoded = None
+        for fmt, kw in (('WEBP', {'quality': 80, 'method': 4}), ('PNG', {'optimize': True})):
+            buf = BytesIO()
+            copy.save(buf, format=fmt, **kw)
+            b64 = base64.b64encode(buf.getvalue()).decode('ascii')
+            if len(b64) <= MAX_SYNCED_BUBBLE_B64:
+                encoded = b64
+                break
+        if encoded is None:
+            copy.thumbnail((200, 100), Image.Resampling.LANCZOS)
+            buf = BytesIO()
+            copy.quantize(colors=64).save(buf, format='PNG', optimize=True)
+            b64 = base64.b64encode(buf.getvalue()).decode('ascii')
+            if len(b64) <= MAX_SYNCED_BUBBLE_B64:
+                encoded = b64
+        if not encoded:
+            return {'style': 'cream'}
+        digest = hashlib.sha256(encoded.encode('ascii')).hexdigest()[:16]
+        payload = {'style': 'custom', 'hash': digest, 'data': encoded}
+        _bubble_payload_cache = (stamp, payload)
+        return dict(payload)
+    except (OSError, ValueError):
+        return {'style': 'cream'}
+
+
+def resolve_bubble(bubble_info):
+    """Resolve a peer's bubble payload to a local image path and text color."""
+    if not isinstance(bubble_info, dict):
+        return bubble_image_path()
+    style = bubble_info.get('style')
+    if style in ('cream', 'lavender', 'night'):
+        return WEB / 'bubbles' / f'{style}.png', BUBBLE_STYLES[style]
+    if style == 'custom':
+        digest = bubble_info.get('hash')
+        data = bubble_info.get('data')
+        if (isinstance(digest, str) and len(digest) == 16
+                and all(c in '0123456789abcdef' for c in digest)
+                and isinstance(data, str) and 0 < len(data) <= MAX_SYNCED_BUBBLE_B64):
+            cache_dir = DATA / 'peer-bubbles'
+            cached = cache_dir / f'{digest}.png'
+            if cached.is_file():
+                return cached, BUBBLE_STYLES['custom']
+            try:
+                from io import BytesIO
+                from PIL import Image
+                raw = base64.b64decode(data, validate=True)
+                img = Image.open(BytesIO(raw))
+                if img.width > 600 or img.height > 300 or img.width * img.height > 250_000:
+                    raise ValueError('Изображение пузырька слишком большое')
+                img.load()
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                tmp = cached.with_suffix('.tmp')
+                img.convert('RGBA').save(tmp, 'PNG')
+                tmp.replace(cached)
+                return cached, BUBBLE_STYLES['custom']
+            except (OSError, ValueError, base64.binascii.Error):
+                pass
+    return bubble_image_path()
+
+
+def resolve_bubble_render(bubble_info):
+    """Resolve a bubble payload into ('spec', spec) or ('image', path, text_color)."""
+    if isinstance(bubble_info, dict) and bubble_info.get('style') == 'constructed':
+        try:
+            from bubble_render import sanitize_bubble_spec
+            return 'spec', sanitize_bubble_spec(bubble_info.get('spec'))
+        except (ValueError, TypeError):
+            pass
+    if bubble_info is None and bubble_style() == 'constructed':
+        return 'spec', bubble_design()
+    path, color = resolve_bubble(bubble_info)
+    return 'image', path, color
+
+
+def resolve_bubble_render(bubble_info):
+    """Resolve a bubble payload into ('spec', spec) or ('image', path, text_color)."""
+    if isinstance(bubble_info, dict) and bubble_info.get('style') == 'constructed':
+        try:
+            from bubble_render import sanitize_bubble_spec
+            return 'spec', sanitize_bubble_spec(bubble_info.get('spec'))
+        except (ValueError, TypeError):
+            pass
+    if bubble_info is None and bubble_style() == 'constructed':
+        return 'spec', bubble_design()
+    path, color = resolve_bubble(bubble_info)
+    return 'image', path, color
 
 
 def save_bubble_image(value):
@@ -212,6 +351,7 @@ class DesktopUI:
         self.app = app
         from update_check import Checker
         self.updates = Checker()
+        self.pending_installer = None
         migrate_windows_autostart()
         self.root = app.root
         self.actions = queue.Queue(maxsize=24)
@@ -261,7 +401,8 @@ class DesktopUI:
 
             def do_GET(self):
                 names = {"": "index.html", "style.css": "style.css", "main.js": "main.js",
-                         "constructor.js": "constructor.js", "bongoparty.png": "bongoparty.png", **{f'bubbles/{name}.png': f'bubbles/{name}.png' for name in ('cream', 'lavender', 'night')}}
+                         "constructor.js": "constructor.js", "bubble_constructor.js": "bubble_constructor.js",
+                         "bongoparty.png": "bongoparty.png", **{f'bubbles/{name}.png': f'bubbles/{name}.png' for name in ('cream', 'lavender', 'night')}}
                 relative = self.relative()
                 if relative not in names:
                     self.send_error(404)
@@ -422,15 +563,39 @@ class DesktopUI:
             if (window and C.windll.user32.IsIconic(window)) or (not window and self.seen_window):
                 self.hide()
 
+    def _on_installer_ready(self, path):
+        self.pending_installer = path
+
+    def start_auto_update(self):
+        return self.updates.download_installer(self._on_installer_ready)
+
     def poll(self):
         if self.closed:
             return
+        if self.pending_installer is not None:
+            path = self.pending_installer
+            self.pending_installer = None
+            try:
+                from update_check import launch_installer
+                launch_installer(path)
+                self.root.after(150, self.app.quit)
+                return
+            except Exception:
+                self.updates.downloading = False
+                self.updates.progress = None
+                self.updates.message = 'Не удалось запустить установщик'
         release = self.updates.poll()
         if release:
             from tkinter import messagebox
-            from update_check import RELEASES
-            if messagebox.askyesno('Обновление BongoParty', f'Доступна версия {release}. Открыть страницу загрузки?', parent=self.root):
-                webbrowser.open(RELEASES)
+            notes = getattr(self.updates, 'notes', '')
+            notes_block = f'\n\nЧто нового:\n{notes}' if notes else ''
+            if self.updates.can_auto_update():
+                if messagebox.askyesno('Обновление BongoParty', f'Доступна версия {release}.{notes_block}\n\nУстановить обновление сейчас?', parent=self.root):
+                    self.start_auto_update()
+            else:
+                from update_check import RELEASES
+                if messagebox.askyesno('Обновление BongoParty', f'Доступна версия {release}.{notes_block}\n\nОткрыть страницу загрузки?', parent=self.root):
+                    webbrowser.open(RELEASES)
         self.poll_browser()
         for _ in range(8):
             try:
@@ -453,7 +618,12 @@ class DesktopUI:
                     busy=str(app.leave.cget("state")) == "normal", connected=app.client is not None,
                     count=len(app.pets), savedRoom=bool(app.saved_room), maxPlayers=ROOM_LIMIT,
                     autostart=autostart_enabled(), updateStatus=self.updates.message,
-                    updateAvailable=self.updates.available, bubbleStyle=bubble_style(),
+                    updateAvailable=self.updates.available, canAutoUpdate=self.updates.can_auto_update(),
+                    updateDownloading=self.updates.downloading, updateProgress=self.updates.progress,
+                    updateNotes=getattr(self.updates, 'notes', ''), updateVersion=self.updates.latest,
+                    bubbleStyle=bubble_style(),
+                    bubbleDesign=bubble_design(),
+                    hasConstructedBubble=(DATA / 'bubble-design.json').is_file(),
                     hasCustomBubble=(DATA / 'bubble.png').is_file(), visible=app.pets_visible,
                     locked=not app.drag_enabled, gameMode=app.game_mode, opacity=app.opacity, scale=app.pet_scale)
 
@@ -470,11 +640,21 @@ class DesktopUI:
             from update_check import RELEASES
             webbrowser.open(RELEASES)
             return self.state()
+        if command == 'install-update':
+            if self.updates.can_auto_update():
+                self.start_auto_update()
+            else:
+                from update_check import RELEASES
+                webbrowser.open(RELEASES)
+            return self.state()
         if command == 'bubble-image':
             save_bubble_image(data.get('image'))
             return self.state()
         if command == 'bubble-style':
             set_bubble_style(data.get('style'))
+            return self.state()
+        if command == 'bubble-design-save':
+            save_bubble_design(data.get('design'))
             return self.state()
         if command == 'desktop-options':
             if 'visible' in data and app.pets_visible != (data['visible'] is not False):
