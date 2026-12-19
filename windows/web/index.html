@@ -69,6 +69,56 @@
           <label class="setting-range"><span>Размер питомцев <output id="scale-value">100%</output></span><input id="linux-scale" type="range" min="50" max="200" step="5" value="100"></label>
           <label class="setting-range"><span>Непрозрачность <output id="opacity-value">100%</output></span><input id="linux-opacity" type="range" min="10" max="100" step="5" value="100"></label>
         </div>
+        <div class="settings-section" id="voice-discord-section">
+          <h3>Микрофон и Discord</h3>
+          <div class="settings-list">
+            <label class="setting-row"><span><strong>Реакция на микрофон (PNG-tuber)</strong><small>Открывает рот/слои с триггером «Микрофон» и подсвечивает плашку ника при речи</small></span><input id="mic-enabled" type="checkbox"></label>
+            <div class="setting-card">
+              <div class="fields">
+                <label>Микрофон<select id="mic-device"></select></label>
+                <label>Режим<select id="mic-mode"><option value="vad">Активация по голосу + хоткей Mute</option><option value="ptt">Push-to-Talk (удерживать клавишу)</option></select></label>
+              </div>
+              <div class="mic-meter-row">
+                <div class="mic-meter" aria-label="Уровень микрофона">
+                  <div id="mic-meter-fill" class="mic-meter-fill"></div>
+                  <div id="mic-meter-threshold" class="mic-meter-threshold"></div>
+                </div>
+                <span id="mic-speaking-badge" class="bc-badge">Тихо</span>
+                <button type="button" id="mic-mute-btn">Замьютить</button>
+              </div>
+              <label class="setting-range"><span>Порог срабатывания <output id="mic-threshold-value">18%</output></span><input id="mic-threshold" type="range" min="1" max="100" step="1" value="18"></label>
+              <div class="mic-hotkey-row">
+                <span class="bc-label">Клавиша Mute / PTT (как в Discord):</span>
+                <button type="button" id="mic-hotkey-btn">Не назначена</button>
+                <button type="button" id="mic-hotkey-clear" class="quiet">Очистить</button>
+              </div>
+              <p id="mic-error" class="status" hidden></p>
+            </div>
+            <label class="setting-row"><span><strong>Подпрыгивать при речи</strong><small>Питомец подпрыгивает и зависает в воздухе, пока говорит</small></span><input id="mic-bounce" type="checkbox" checked></label>
+            <label class="setting-row"><span><strong>Статус в Discord (Rich Presence)</strong><small>Опционально показывает комнату и счётчик кликов в профиле Discord</small></span><input id="discord-rpc-enabled" type="checkbox"></label>
+            <div class="setting-card">
+              <div class="fields">
+                <label class="wide">Discord Application ID<input id="discord-client-id" maxlength="24" placeholder="Например, 123456789012345678" autocomplete="off"></label>
+              </div>
+              <div class="update-line"><span id="discord-status">Выключено</span></div>
+              <details class="discord-guide">
+                <summary>Как получить Discord Application ID (инструкция за 1 минуту)</summary>
+                <ol>
+                  <li>Открой портал разработчиков Discord: <strong>discord.com/developers/applications</strong> и войди в свой аккаунт.</li>
+                  <li>Нажми кнопку <strong>New Application</strong> (справа сверху).</li>
+                  <li>Введи название, например <code>BongoParty</code>, прими условия и нажми <strong>Create</strong>.</li>
+                  <li>В разделе <strong>General Information</strong> найди строку <strong>Application ID</strong> и нажми <strong>Copy</strong>.</li>
+                  <li>Вставь скопированный ID в поле выше, включи переключатель «Статус в Discord» и проверь, что в самом Discord включён параметр <strong>Конфиденциальность активности → Делиться активностью</strong>.</li>
+                </ol>
+                <div class="buttons">
+                  <a class="button" href="https://discord.com/developers/applications" target="_blank" rel="noopener noreferrer">Открыть Discord Developer Portal</a>
+                  <button type="button" id="discord-portal-copy">Скопировать ссылку</button>
+                </div>
+                <p class="discord-guide-note">Application ID — это публичный номер приложения, его безопасно хранить локально. Если оставить поле пустым, статус в Discord отправляться не будет.</p>
+              </details>
+            </div>
+          </div>
+        </div>
         <div class="settings-section"><h3>Пузырьки сообщений</h3><div class="bubble-picker" role="group" aria-label="Вид пузырька чата">
           <div class="bubble-choices" id="settings-bubble-presets"></div>
           <div class="buttons">
@@ -88,7 +138,7 @@
       </div>
       <section id="constructor" class="wide" hidden>
         <div class="constructor-heading"><div><h2>Конструктор питомца</h2><p>Собери персонажа из слоёв и настрой его реакции</p></div><div class="buttons constructor-actions">
-              <button id="pet-new" type="button">С нуля</button><button id="pet-load" type="button">Загрузить выбранного</button><button id="pet-jane" type="button">Пример Джейн</button>
+              <button id="pet-new" type="button">С нуля</button><button id="pet-load" type="button">Загрузить выбранного</button><button id="pet-jane" type="button">Пример Джейн</button><button id="pet-folder" type="button" title="Открыть папку текущей модели">Папка модели</button>
             </div></div>
         <div class="constructor-grid">
           <div class="constructor-stage">
@@ -97,6 +147,7 @@
             <p class="status">Наведи курсор на холст, нажми клавишу или кликни для проверки.</p>
             <div class="buttons">
               <button id="pet-blink" type="button">Проверить моргание</button>
+              <button id="pet-voice-test" type="button">Проверить голос</button>
               <button id="pet-save" type="button" class="primary">Сохранить в модели</button>
             </div>
             <p class="status" id="pet-status" role="status"></p>
@@ -106,6 +157,7 @@
             <div class="buttons">
               <select id="pet-kind" aria-label="Тип слоя">
                 <option value="body">Тело</option><option value="eyes">Глаза</option>
+                <option value="mouth">Рот (микрофон)</option>
                 <option value="mouse">Рука с мышью</option><option value="keyboard">Рука с клавиатурой</option>
                 <option value="extra">Дополнительный слой</option>
               </select>
@@ -237,7 +289,7 @@
         </div>
       </section>
       <div class="preview legacy-editor">
-        <div class="editor-head"><h2>Питомец</h2><select id="editor-model" aria-label="Модель питомца"></select></div>
+        <div class="editor-head"><h2>Питомец</h2><div class="editor-model-controls"><select id="editor-model" aria-label="Модель питомца"></select><button id="editor-model-folder" type="button" title="Открыть папку выбранной модели">Папка модели</button></div></div>
         <div id="canvas" class="canvas" tabindex="0" aria-label="Предпросмотр. Нажмите клавишу или двигайте мышью, чтобы проверить слои."><img class="pet" alt=""></div>
         <label class="preview-mode">Проверить появление<select id="preview-mode"><option value="live">Реакция на ввод</option><option value="always">Покой</option><option value="move">Движение мыши</option><option value="press">Нажатие</option></select></label>
       </div>

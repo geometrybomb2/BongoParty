@@ -195,7 +195,8 @@ class Relay:
                 if type(count) is not int or not 0 <= count < 2**53:
                     raise ValueError('Неверный счётчик')
                 user = dict(id=uid, nick=_label(hello.get('nick'), 48),
-                            model=_label(hello.get('model'), 256), count=count, pose='idle', cursor=[0.0, 0.0], toggles=0)
+                            model=_label(hello.get('model'), 256), count=count, pose='idle',
+                            cursor=[0.0, 0.0], toggles=0, speaking=False, afk=False)
                 with self._lock:
                     if self._closed or len(self._peers) >= ROOM_LIMIT:
                         raise ValueError("В комнате нет свободных мест")
@@ -226,9 +227,19 @@ class Relay:
                             user['chat'] = (user.get('chat', []) + [entry])[-3:]
                         elif "move" in msg:
                             user["cursor"] = _cursor(msg["move"])
+                            user["afk"] = False
+                        elif isinstance(msg.get("presence"), dict):
+                            pres = msg["presence"]
+                            if "speaking" in pres:
+                                user["speaking"] = bool(pres["speaking"])
+                                if user["speaking"]:
+                                    user["afk"] = False
+                            if "afk" in pres:
+                                user["afk"] = False if user.get("speaking") else bool(pres["afk"])
                         elif msg.get("tap") in POSES:
                             user["count"] += 1
                             user["pose"] = msg["tap"]
+                            user["afk"] = False
                             mask = msg.get("effects", 0)
                             user["effects"] = mask if type(mask) is int and 0 <= mask < 2**32 else 0
                             toggles = msg.get("toggles", 0)
@@ -321,6 +332,8 @@ class Client:
                             _label(player.get(key), limit)
                         if 'cursor' in player:
                             player['cursor'] = _cursor(player['cursor'])
+                        player['speaking'] = bool(player.get('speaking', False))
+                        player['afk'] = bool(player.get('afk', False))
                         player['chat'] = chat_messages(player.get('chat'))
                         if player.get('pose') not in ('idle', *POSES):
                             raise ValueError("Неизвестное движение")
@@ -352,6 +365,20 @@ class Client:
         if not self._closed:
             try:
                 self._outgoing.put_nowait({"move": _cursor((x, y))})
+            except queue.Full:
+                pass
+
+    def set_presence(self, speaking=None, afk=None):
+        if self._closed:
+            return
+        payload = {}
+        if speaking is not None:
+            payload["speaking"] = bool(speaking)
+        if afk is not None:
+            payload["afk"] = bool(afk)
+        if payload:
+            try:
+                self._outgoing.put_nowait({"presence": payload})
             except queue.Full:
                 pass
 

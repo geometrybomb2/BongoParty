@@ -4,7 +4,7 @@ from PIL import Image
 from layers import LAYER_FILE, image_path
 
 MAX_LAYERS = 32
-TRIGGERS = {'always', 'blink', 'cursor', 'key', 'mouse'}
+TRIGGERS = {'always', 'blink', 'cursor', 'key', 'mouse', 'mic'}
 MODES = {'show', 'replace', 'move', 'toggle'}
 
 
@@ -60,8 +60,20 @@ def validate(document):
             raise ValueError('Добавьте от 1 до 24 кадров АФК')
         if any(not isinstance(f, str) or not LAYER_FILE.fullmatch(f) for f in afk['frames']):
             raise ValueError('Некорректный кадр АФК')
-        afk = dict(frames=afk['frames'], interval=number(afk.get('interval', .5), .05, 60, 'скорость АФК'), enabled=afk.get('enabled', True) is True)
+        afk = dict(
+            frames=afk['frames'],
+            interval=number(afk.get('interval', .5), .05, 60, 'скорость АФК'),
+            enabled=afk.get('enabled', True) is True,
+            delay=number(afk.get('delay', 15), 1, 60, 'задержка АФК'),
+        )
     return {'version': 1, 'layers': result, 'afk': afk}
+
+
+def has_mic_layer(document):
+    return isinstance(document, dict) and any(
+        isinstance(layer, dict) and layer.get('trigger') == 'mic'
+        for layer in document.get('layers', [])
+    )
 
 
 def matching(layer, kind, code):
@@ -137,9 +149,43 @@ class LayerState:
         self.blink_end = 0.0
         self.scaled_images = {}
         self.last_activity = now
+        self.speaking = False
+        self.speak_started = 0.0
+        self.remote_afk = None
+        self.afk_since = now
 
     def activity(self, now):
         self.last_activity = now
+
+    def set_speaking(self, speaking, now):
+        flag = bool(speaking)
+        if flag and not self.speaking:
+            self.speak_started = now
+        self.speaking = flag
+        if flag:
+            self.activity(now)
+
+    def set_afk(self, is_afk, now):
+        flag = bool(is_afk)
+        if flag and self.remote_afk is not True:
+            self.afk_since = now
+        elif not flag:
+            self.activity(now)
+        self.remote_afk = flag
+
+    def _afk_frame_index(self, now):
+        afk = self.document.get('afk')
+        if not (afk and afk['enabled'] and afk['frames']):
+            return None
+        if self.remote_afk is True:
+            elapsed = max(0.0, now - self.afk_since)
+            return int(elapsed / afk['interval']) % len(afk['frames'])
+        if self.remote_afk is False:
+            return None
+        delay_sec = afk.get('delay', 15) * 60
+        if now - self.last_activity >= delay_sec:
+            return int((now - self.last_activity - delay_sec) / afk['interval']) % len(afk['frames'])
+        return None
 
     def event(self, kind, code, now):
         self.activity(now)
@@ -171,10 +217,9 @@ class LayerState:
     def frame_signature(self, size, now, cursor=(0, 0)):
         """Return a compact hashable key representing the current rendered pet frame."""
         self.update_blink(now)
-        afk = self.document.get('afk')
-        if afk and afk['enabled'] and now - self.last_activity >= 900:
-            index = int((now - self.last_activity - 900) / afk['interval']) % len(afk['frames'])
-            return ('afk', tuple(size), index)
+        afk_index = self._afk_frame_index(now)
+        if afk_index is not None:
+            return ('afk', tuple(size), afk_index)
         cx = round(float(cursor[0]), 2)
         cy = round(float(cursor[1]), 2)
         states = []
@@ -185,25 +230,32 @@ class LayerState:
                 if layer['mode'] == 'toggle'
                 else now < self.blink_end
                 if layer['trigger'] == 'blink'
+                else self.speaking
+                if layer['trigger'] == 'mic'
                 else now < self.until[index]
             )
             if layer['trigger'] == 'cursor':
                 has_cursor_layer = True
             step = 0
             if active and layer['mode'] == 'move':
-                elapsed = (now - self.started[index]) / layer['duration']
-                progress = max(0.0, 1.0 - abs(2.0 * elapsed - 1.0))
-                step = round(progress * 20)
+                if layer['trigger'] == 'mic':
+                    phase = (now - self.speak_started) * math.pi / max(0.08, layer['duration'])
+                    progress = 0.5 - 0.5 * math.cos(phase)
+                    step = round(progress * 10)
+                else:
+                    elapsed = (now - self.started[index]) / layer['duration']
+                    progress = max(0.0, 1.0 - abs(2.0 * elapsed - 1.0))
+                    step = round(progress * 20)
             states.append((active, step))
         return ('layers', tuple(size), (cx, cy) if has_cursor_layer else None, tuple(states))
 
     def render(self, images, size, now, cursor=(0, 0)):
         self.update_blink(now)
         canvas = Image.new('RGBA', size)
-        afk = self.document.get('afk')
-        if afk and afk['enabled'] and now - self.last_activity >= 900:
-            index = int((now - self.last_activity - 900) / afk['interval']) % len(afk['frames'])
-            frame = images[afk['frames'][index]]
+        afk_index = self._afk_frame_index(now)
+        if afk_index is not None:
+            afk = self.document['afk']
+            frame = images[afk['frames'][afk_index]]
             scale = min(size[0] / frame.width, size[1] / frame.height)
             resized = frame.resize((max(1, round(frame.width * scale)), max(1, round(frame.height * scale))), Image.Resampling.LANCZOS)
             canvas.alpha_composite(resized, ((size[0]-resized.width)//2, (size[1]-resized.height)//2))
@@ -211,11 +263,16 @@ class LayerState:
         for index, layer in enumerate(self.document['layers']):
             active = (bool(self.toggles & (1 << index)) if layer['mode'] == 'toggle'
                       else now < self.blink_end if layer['trigger'] == 'blink'
+                      else self.speaking if layer['trigger'] == 'mic'
                       else now < self.until[index])
             progress = 0.0
             if active and layer['mode'] == 'move':
-                elapsed = (now - self.started[index]) / layer['duration']
-                progress = max(0.0, 1.0 - abs(2.0 * elapsed - 1.0))
+                if layer['trigger'] == 'mic':
+                    phase = (now - self.speak_started) * math.pi / max(0.08, layer['duration'])
+                    progress = 0.5 - 0.5 * math.cos(phase)
+                else:
+                    elapsed = (now - self.started[index]) / layer['duration']
+                    progress = max(0.0, 1.0 - abs(2.0 * elapsed - 1.0))
             name = layer['alternate'] if active and layer['mode'] == 'replace' else layer['image']
             draw_layer(canvas, images[name], layer, cursor, progress, active, self.scaled_images, name)
         return canvas

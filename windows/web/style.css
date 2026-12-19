@@ -71,6 +71,7 @@ input[type=range] { width: 100%; accent-color: var(--accent); margin: 5px 0 }
 #connection.active i { background: #a8e1ae }
 .editor-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px }
 .editor-head select, .preview-mode select { width: auto; max-width: 170px }
+.editor-model-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end }
 .preview-mode { margin-top: 10px }
 #add { width: 1px; height: 1px; opacity: 0; position: absolute }
 #add-label:focus-within { outline: 2px solid var(--accent) }
@@ -161,7 +162,7 @@ main:has(#editor:not([hidden])) { width:min(97%, 1600px); }
 .constructor-heading { display:flex; align-items:start; justify-content:space-between; gap:20px; margin:18px 0 22px }
 .constructor-heading h2 { font-size:30px }
 .constructor-heading p { margin-top:5px }
-.constructor-heading .buttons { margin:0; max-width:400px }
+.constructor-heading .buttons { margin:0; max-width:560px }
 .constructor-grid { grid-template-columns:minmax(260px,1.35fr) minmax(240px,.95fr) minmax(250px,1fr); gap:22px }
 .constructor-grid h3 { margin:0 0 12px; font-size:21px }
 .constructor-stage { position:static }
@@ -254,3 +255,21 @@ main:has(#editor:not([hidden])) { width:min(97%, 1600px); }
 .bc-anchor-grid button[aria-pressed="true"] { background:var(--accent); border-color:var(--accent); color:var(--accent-ink) }
 @media(max-width:1100px) { .bc-grid { grid-template-columns:minmax(0,1fr) minmax(0,1fr) } .bc-stage-col { grid-column:1 / -1; order:-1 } }
 @media(max-width:720px) { .bc-grid { grid-template-columns:1fr } }
+
+/* Voice & Discord settings */
+.setting-card { padding:12px 14px; border:1px solid #3d303e; border-radius:12px; background:#28212b; display:grid; gap:10px }
+.mic-meter-row { display:flex; align-items:center; gap:10px; flex-wrap:wrap }
+.mic-meter { position:relative; flex:1; min-width:140px; height:12px; border-radius:999px; background:#15121a; border:1px solid var(--border); overflow:hidden }
+.mic-meter-fill { height:100%; width:0%; border-radius:999px; background:linear-gradient(90deg, #52c47d, #e6acf6); transition:width .08s linear }
+.mic-meter-threshold { position:absolute; top:0; bottom:0; width:2px; background:#fff; box-shadow:0 0 4px #000; pointer-events:none }
+.mic-hotkey-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap }
+.mic-hotkey-row .bc-label { margin:0 }
+#mic-speaking-badge[data-speaking="true"] { background:#224c34; border-color:#4bc47d; color:#b8ffd2 }
+a.button { text-decoration:none; display:inline-flex; align-items:center; justify-content:center }
+.discord-guide { border:1px solid #3d303e; border-radius:10px; background:#1c1721; padding:8px 12px; font-size:13px; color:var(--muted) }
+.discord-guide summary { cursor:pointer; color:#e7a5d9; font-weight:600; user-select:none }
+.discord-guide[open] summary { margin-bottom:8px }
+.discord-guide ol { margin:0; padding-left:18px; display:grid; gap:6px; color:var(--ink) }
+.discord-guide code { padding:1px 5px; border-radius:5px; background:#2d2534; color:#ffd9f0; font-family:Consolas, ui-monospace, monospace; font-size:12px }
+.discord-guide .buttons { margin-top:10px }
+.discord-guide-note { margin-top:8px; font-size:12px; color:var(--muted) }

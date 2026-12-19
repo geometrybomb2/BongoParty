@@ -81,7 +81,10 @@ def _player(raw):
     toggles = raw.get("toggles", 0)
     toggles = toggles if type(toggles) is int and 0 <= toggles < 2**32 else 0
     return dict(id=uid, effects=mask, toggles=toggles, nick=_label(raw.get("nick"), 48), model=_label(raw.get("model"), 256),
-                count=count, pose=pose, cursor=cursor, chat=chat_messages(raw.get('chat')))
+                count=count, pose=pose, cursor=cursor,
+                speaking=bool(raw.get("speaking", False)),
+                afk=bool(raw.get("afk", False)),
+                chat=chat_messages(raw.get('chat')))
 
 
 class InternetClient:
@@ -106,7 +109,7 @@ class InternetClient:
         # The host ID is unique to this run; the invitation remains stable.
         self.id = secrets.token_hex(16) if self._is_host else _participant_id(self._public)
         self._own = dict(id=self.id, nick=_label(nick, 48), model=_label(model, 256),
-                         count=count, pose="idle", cursor=[0., 0.])
+                         count=count, pose="idle", cursor=[0., 0.], speaking=False, afk=False)
         self.invite = invite
         self._verify = Ed25519PublicKey.from_public_bytes(public)
         self._topic = "bongoparty/v3/" + _key(secret, b"topic").hex()
@@ -315,6 +318,7 @@ class InternetClient:
             self._own["effects"] = effects
             self._own["toggles"] = toggles
             self._own["count"] += 1
+            self._own["afk"] = False
             self._dirty = True
             self._notify()
 
@@ -325,6 +329,29 @@ class InternetClient:
         with self._lock:
             if not self._failure and not self._closed.is_set() and self._own["cursor"] != pos:
                 self._own["cursor"] = pos
+                self._own["afk"] = False
+                self._dirty = True
+                self._notify()
+
+    def set_presence(self, speaking=None, afk=None):
+        with self._lock:
+            if self._failure or self._closed.is_set():
+                return
+            changed = False
+            if speaking is not None:
+                flag = bool(speaking)
+                if self._own.get("speaking") != flag:
+                    self._own["speaking"] = flag
+                    changed = True
+                if flag and self._own.get("afk"):
+                    self._own["afk"] = False
+                    changed = True
+            if afk is not None:
+                flag = False if self._own.get("speaking") else bool(afk)
+                if self._own.get("afk") != flag:
+                    self._own["afk"] = flag
+                    changed = True
+            if changed:
                 self._dirty = True
                 self._notify()
 

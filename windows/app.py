@@ -5,6 +5,7 @@ from pathlib import Path
 import os
 os.environ["OPENBLAS_NUM_THREADS"] = "1"
 import json
+import math
 import queue
 import runpy
 import socket
@@ -272,6 +273,30 @@ def model_paths():
     return list(dict.fromkeys(paths))
 
 
+def voice_bounce_offset(active, elapsed, start_y=0, scale=100):
+    rise, settle, drop = 0.11, 0.10, 0.16
+    hover = -max(6, round(8 * scale / 100))
+    peak = -max(9, round(13 * scale / 100))
+    if active:
+        if elapsed <= 0.0:
+            return round(start_y)
+        if elapsed < rise:
+            t = elapsed / rise
+            return round(start_y + (peak - start_y) * math.sin(math.pi * 0.5 * t))
+        if elapsed < rise + settle:
+            t = (elapsed - rise) / settle
+            eased = 0.5 - 0.5 * math.cos(math.pi * t)
+            return round(peak + (hover - peak) * eased)
+        return hover
+    if start_y == 0 or elapsed >= drop:
+        return 0
+    if elapsed <= 0.0:
+        return round(start_y)
+    t = elapsed / drop
+    eased = 0.5 - 0.5 * math.cos(math.pi * t)
+    return round(start_y * (1.0 - eased))
+
+
 class Pet:
     def __init__(self, root, path, x, y, show, renderer=None, scale=100):
         self.win = tk.Toplevel(root)
@@ -284,14 +309,15 @@ class Pet:
         badge.create_rectangle(15, 0, 157, 30, fill=shade, outline="")
         badge.create_oval(0, 0, 30, 30, fill=shade, outline="")
         badge.create_oval(142, 0, 172, 30, fill=shade, outline="")
-        self.name_label = badge.create_text(57, 15, fill="#895a42", font=("Segoe UI", 10, "bold"))
+        self.name_label = badge.create_text(61, 15, fill="#895a42", font=("Segoe UI", 10, "bold"))
+        self.speak_dot = badge.create_oval(7, 10, 17, 20, fill="#3ba55d", outline="", state="hidden")
         badge.create_line(110, 8, 110, 22, fill="#e1cfb9")
         self.count_label = badge.create_text(140, 15, fill="#895a42", font=("Segoe UI", 9, "bold"))
         self.badge = badge
         badge.bind("<ButtonPress-1>", self.start_drag)
         badge.bind("<B1-Motion>", self.drag)
         badge.bind("<ButtonRelease-1>", self.finish_drag)
-        badge.bind("<Button-3>", lambda _: show() if not self.game_mode else None)
+        badge.bind("<ButtonRelease-3>", lambda _: show() if not self.game_mode else None)
         self.proc = None
         self.renderer = renderer
         self.renderer_id = uuid.uuid4().hex
@@ -318,10 +344,25 @@ class Pet:
         self.hit.bind('<ButtonPress-1>', self.start_drag)
         self.hit.bind('<B1-Motion>', self.drag)
         self.hit.bind('<ButtonRelease-1>', self.finish_drag)
+        self.hit.bind('<ButtonRelease-3>', lambda _: show() if not self.game_mode else None)
         self.position_windows()
         self.count = None
         self.cursor = None
         self.toggles = None
+        self.speaking = False
+        self.afk = False
+        self.bounce_y = 0
+        self.bounce_active = False
+        self.bounce_from = 0
+        self.bounce_start = -1e9
+        self.has_mic_layer = False
+        if path:
+            try:
+                from pet_layers import has_mic_layer, read_document
+                doc = read_document(path)
+                self.has_mic_layer = has_mic_layer(doc) if doc else False
+            except (OSError, ValueError, TypeError):
+                self.has_mic_layer = False
         self.last = None
         if path and renderer:
             if not renderer.send("open", self.renderer_id, [str(path), x, y, scale]):
@@ -361,6 +402,9 @@ class Pet:
 
     def start_drag(self, event):
         if not self.game_mode:
+            self.bounce_y = 0
+            self.bounce_active = False
+            self.bounce_from = 0
             self.drag_origin = event.x_root - self.x, event.y_root - self.y
             self.drag_start = (self.x, self.y)
             self.dragged = False
@@ -461,6 +505,17 @@ class Pet:
         if cursor and cursor != self.cursor:
             self.render(f"move {cursor[0]} {cursor[1]}")
             self.cursor = cursor
+        speaking = bool(info.get("speaking", False))
+        if speaking != self.speaking:
+            self.speaking = speaking
+            self.badge.itemconfigure(self.speak_dot, state="normal" if speaking else "hidden")
+            if self.renderer and self.path:
+                self.renderer.send("command", self.renderer_id, ["speaking", speaking])
+        afk = bool(info.get("afk", False))
+        if afk != self.afk:
+            self.afk = afk
+            if self.renderer and self.path:
+                self.renderer.send("command", self.renderer_id, ["afk", afk])
         if self.count is not None and info['count'] != self.count and info['pose'] in ('left','right','mouse2'):
             self.render(info["pose"])
             if self.renderer and self.path:
@@ -591,6 +646,27 @@ class App:
         self.f9_down = False
         self.opacity = preferences.integer(self.saved_settings, "opacity", 100, 10, 100)
         self.pet_scale = preferences.integer(self.saved_settings, "scale", 100, 50, 200)
+        self.mic_enabled = preferences.boolean(self.saved_settings, "mic_enabled", False)
+        self.mic_device = preferences.integer(self.saved_settings, "mic_device", -1, -1, 64)
+        self.mic_threshold = preferences.integer(self.saved_settings, "mic_threshold", 18, 1, 100)
+        raw_mic_mode = self.saved_settings.get("mic_mode")
+        self.mic_mode = raw_mic_mode if raw_mic_mode in ("vad", "ptt") else "vad"
+        self.mic_hotkey = preferences.string(self.saved_settings, "mic_hotkey", "", 24)
+        self.mic_muted = preferences.boolean(self.saved_settings, "mic_muted", False)
+        self.mic_bounce = preferences.boolean(self.saved_settings, "mic_bounce", True)
+        self.discord_rpc_enabled = preferences.boolean(self.saved_settings, "discord_rpc_enabled", False)
+        self.discord_client_id = preferences.string(self.saved_settings, "discord_client_id", "", 24)
+        self.mic_hotkey_down = False
+        self.last_own_activity = time.monotonic()
+        self.own_afk_config = None
+        self.last_sent_speaking = False
+        self.last_sent_afk = False
+        from voice_input import VoiceMonitor
+        from discord_rpc import DiscordRPC
+        self.voice = VoiceMonitor()
+        self.discord = DiscordRPC()
+        self.apply_voice_config()
+        self.apply_discord_config()
         self.members = []
         self.asset_errors = set()
         self.pets = {}
@@ -664,7 +740,14 @@ class App:
         data = dict(nick=self.nick.get(), model=self.model.get(), mode=self.transport.get(),
                     address=self.address.get(), code=self.code.get(), opacity=self.opacity,
                     scale=self.pet_scale, visible=self.pets_visible, game_mode=self.game_mode,
-                    drag_enabled=self.drag_enabled, positions=self.saved_positions, hidden_models=sorted(self.hidden_models))
+                    drag_enabled=self.drag_enabled, positions=self.saved_positions,
+                    hidden_models=sorted(self.hidden_models),
+                    mic_enabled=self.mic_enabled, mic_device=self.mic_device,
+                    mic_threshold=self.mic_threshold, mic_mode=self.mic_mode,
+                    mic_hotkey=self.mic_hotkey, mic_muted=self.mic_muted,
+                    mic_bounce=self.mic_bounce,
+                    discord_rpc_enabled=self.discord_rpc_enabled,
+                    discord_client_id=self.discord_client_id)
         try:
             preferences.save(self.settings_path, data)
         except OSError:
@@ -681,6 +764,9 @@ class App:
         for (_, pet), (x, y) in zip(ordered, reset_layout(area, [pet for _, pet in ordered])):
             pet.x, pet.y = x, y
             pet.drag_origin = None
+            pet.bounce_y = 0
+            pet.bounce_active = False
+            pet.bounce_from = 0
             pet.position_windows()
             pet.render(f"position {pet.x} {pet.y}")
             self.saved_positions[pet.position_key] = [pet.x, pet.y]
@@ -853,6 +939,12 @@ class App:
         self.root.deiconify()
         self.root.lift()
 
+    def show_pet_menu(self):
+        if self.tray and getattr(self.tray, "window", None):
+            self.root.after(0, self.tray.menu)
+        else:
+            self.show()
+
     def set_game_mode(self, enabled):
         self.game_mode = bool(enabled)
         self.schedule_settings_save()
@@ -901,7 +993,7 @@ class App:
         for uid, old in list(self.pets.items()):
             path, x, y = old.path, old.x, old.y
             old.close()
-            self.pets[uid] = Pet(self.root, path, x, y, self.show, self.renderer_for(path), value)
+            self.pets[uid] = Pet(self.root, path, x, y, self.show_pet_menu, self.renderer_for(path), value)
             self.apply_pet_options(self.pets[uid])
         self.display(self.members)
 
@@ -928,7 +1020,47 @@ class App:
             return self.native_renderer
         return self.renderer
 
+    def apply_voice_config(self):
+        self.voice.configure(
+            enabled=self.mic_enabled,
+            device_id=self.mic_device,
+            threshold=self.mic_threshold,
+            muted=self.mic_muted,
+        )
+
+    def apply_discord_config(self):
+        self.discord.configure(self.discord_rpc_enabled, self.discord_client_id)
+
+    def toggle_mic_mute(self):
+        self.mic_muted = not self.mic_muted
+        self.voice.set_muted(self.mic_muted)
+        self.schedule_settings_save()
+
+    @staticmethod
+    def _hotkey_vk(code):
+        if not isinstance(code, str) or not code:
+            return None
+        if code.startswith("vk:"):
+            try:
+                vk = int(code[3:])
+                return vk if 1 <= vk <= 254 else None
+            except ValueError:
+                return None
+        if code.startswith("mouse:"):
+            return {"0": 0x01, "1": 0x04, "2": 0x02, "3": 0x05, "4": 0x06}.get(code[6:])
+        return None
+
+    def hotkey_pressed(self, code):
+        vk = self._hotkey_vk(code)
+        if vk is None:
+            return False
+        try:
+            return bool(C.windll.user32.GetAsyncKeyState(vk) & 0x8000)
+        except OSError:
+            return False
+
     def tap(self, pose, code=""):
+        self.last_own_activity = time.monotonic()
         if self.client:
             try:
                 from pet_layers import matching
@@ -977,13 +1109,13 @@ class App:
                     sx, sy = saved_position
                     if left - WIDTH < sx < right and top - HEIGHT < sy < bottom:
                         x, y = sx, sy
-                self.pets[uid] = Pet(self.root, path, x, y, self.show, self.renderer_for(path), self.pet_scale)
+                self.pets[uid] = Pet(self.root, path, x, y, self.show_pet_menu, self.renderer_for(path), self.pet_scale)
                 self.apply_pet_options(self.pets[uid])
                 self.slots[uid] = slot
             elif self.pets[uid].path != path:
                 previous = self.pets[uid]
                 previous.close()
-                self.pets[uid] = Pet(self.root, path, previous.x, previous.y, self.show, self.renderer_for(path), self.pet_scale)
+                self.pets[uid] = Pet(self.root, path, previous.x, previous.y, self.show_pet_menu, self.renderer_for(path), self.pet_scale)
                 self.apply_pet_options(self.pets[uid])
             self.pets[uid].position_key = position_key
             self.pets[uid].on_move = lambda x, y, key=position_key: self.remember_position(key, x, y)
@@ -1161,7 +1293,12 @@ class App:
                 if self.transport.get() == INTERNET:
                     self.code.set(c.invite)
                 from pet_layers import read_document
-                self.effect_layers = (read_document(own_path) or {}).get("layers", []) if own_path else []
+                own_doc = read_document(own_path) if own_path else None
+                self.effect_layers = own_doc.get("layers", []) if own_doc else []
+                self.own_afk_config = own_doc.get("afk") if own_doc else None
+                self.last_own_activity = time.monotonic()
+                self.last_sent_speaking = False
+                self.last_sent_afk = False
                 self.toggle_mask = sum(1 << i for i, layer in enumerate(self.effect_layers) if layer["mode"] == "toggle")
                 self.toggle_state = 0
                 self.raw=RawInput(self.root,self.tap)
@@ -1193,8 +1330,55 @@ class App:
                     self.f9_down = pressed
                 position = self.raw.sample_cursor()
                 if position is not None:
+                    self.last_own_activity = time.monotonic()
                     self.client.move(*position)
             now = time.monotonic()
+            # Voice hotkey (Mute toggle in VAD mode, held key in Push-to-Talk mode)
+            if self.mic_enabled:
+                down = self.hotkey_pressed(self.mic_hotkey)
+                if self.mic_mode == "vad":
+                    if down and not self.mic_hotkey_down:
+                        self.toggle_mic_mute()
+                    self.voice.set_muted(self.mic_muted)
+                else:
+                    effective_muted = self.mic_muted or (bool(self.mic_hotkey) and not down)
+                    self.voice.set_muted(effective_muted)
+                self.mic_hotkey_down = down
+            else:
+                self.mic_hotkey_down = False
+            speaking_now = self.mic_enabled and self.voice.speaking
+            if speaking_now:
+                self.last_own_activity = now
+            afk_cfg = self.own_afk_config
+            afk_now = bool(
+                afk_cfg and afk_cfg.get("enabled") and afk_cfg.get("frames")
+                and (now - self.last_own_activity >= afk_cfg.get("delay", 15) * 60)
+            )
+            if self.client and (speaking_now != self.last_sent_speaking or afk_now != self.last_sent_afk):
+                if hasattr(self.client, "set_presence"):
+                    self.client.set_presence(speaking=speaking_now, afk=afk_now)
+                self.last_sent_speaking = speaking_now
+                self.last_sent_afk = afk_now
+            # Small jump and hover in air while speaking, smoothly lower back down when silent
+            if self.pets_visible:
+                for pet in self.pets.values():
+                    want_bounce = self.mic_bounce and pet.speaking and pet.drag_origin is None
+                    if want_bounce != pet.bounce_active:
+                        pet.bounce_active = want_bounce
+                        pet.bounce_from = pet.bounce_y
+                        pet.bounce_start = now
+                    target_by = voice_bounce_offset(pet.bounce_active, now - pet.bounce_start, pet.bounce_from, pet.scale)
+                    if target_by != pet.bounce_y:
+                        pet.bounce_y = target_by
+                        pet.render(f"position {pet.x} {pet.y + pet.bounce_y}")
+            # Discord Rich Presence update
+            from network import ROOM_LIMIT
+            self.discord.update_activity(
+                connected=self.client is not None,
+                count=len(self.pets),
+                max_players=ROOM_LIMIT,
+                clicks=self.click_count,
+            )
             if self.pets_visible and now >= self.next_topmost:
                 from topmost import ensure_topmost
                 user = C.windll.user32
@@ -1213,7 +1397,7 @@ class App:
                 for uid, pet in list(self.pets.items()):
                     if pet.renderer is self.native_renderer:
                         pet.close()
-                        self.pets[uid] = Pet(self.root, pet.path, pet.x, pet.y, self.show,
+                        self.pets[uid] = Pet(self.root, pet.path, pet.x, pet.y, self.show_pet_menu,
                                              self.renderer, self.pet_scale)
                         self.apply_pet_options(self.pets[uid])
                 self.status.set("Нативный рендер завершился. Включён совместимый режим.")
@@ -1225,7 +1409,7 @@ class App:
                 for uid, pet in list(self.pets.items()):
                     if pet.renderer is self.sprite_renderer:
                         pet.close()
-                        self.pets[uid] = Pet(self.root, pet.path, pet.x, pet.y, self.show,
+                        self.pets[uid] = Pet(self.root, pet.path, pet.x, pet.y, self.show_pet_menu,
                                              self.renderer, self.pet_scale)
                         self.apply_pet_options(self.pets[uid])
                 self.status.set("Рендер Джейн завершился. Включён совместимый режим.")
@@ -1292,6 +1476,10 @@ class App:
             self.tray.close()
         if self.desktop:
             self.desktop.close()
+        if getattr(self, "voice", None):
+            self.voice.close()
+        if getattr(self, "discord", None):
+            self.discord.close()
         self.root.destroy()
 
 

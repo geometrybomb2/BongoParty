@@ -784,6 +784,13 @@ class Party(webui.DesktopUI):
             folder.mkdir(parents=True, exist_ok=True)
             subprocess.Popen(["xdg-open", str(folder)], start_new_session=True)
             return self.state()
+        if action == "model-folder":
+            model_path = self.get_model(data.get("model") or self.model)
+            folder = model_path.parent
+            if not folder.is_dir():
+                raise ValueError("Папка модели не найдена на диске.")
+            subprocess.Popen(["xdg-open", str(folder)], start_new_session=True)
+            return dict(self.state(), path=str(folder))
         if action == "hide":
             return self.state()
         if action == "quit":
@@ -1110,6 +1117,8 @@ class Party(webui.DesktopUI):
         cursor = player.get("cursor", self.cursor)
         if pet.get("anim"):
             pet["anim"].set_toggles(player.get("toggles", 0))
+            pet["anim"].set_speaking(bool(player.get("speaking", False)), now)
+            pet["anim"].set_afk(bool(player.get("afk", False)), now)
             sig = pet["anim"].frame_signature(size, now, cursor)
             if sig != pet.get("last_sig"):
                 surface.draw(pet["anim"].render(pet["images"], size, now, cursor))

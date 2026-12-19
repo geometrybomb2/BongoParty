@@ -713,8 +713,11 @@ class DesktopUI:
 
     def state(self):
         from network import ROOM_LIMIT
+        from voice_input import list_input_devices
         app = self.app
         lib = saved_bubbles()
+        voice = getattr(app, 'voice', None)
+        discord = getattr(app, 'discord', None)
         return dict(nick=app.nick.get(), model=app.model.get(), models=list(app.models),
                     mode=app.transport.get(), modes=list(app.mode.cget("values")),
                     address=app.address.get(), code=app.code.get(), status=app.status.get(),
@@ -730,7 +733,21 @@ class DesktopUI:
                     activeBubbleId=lib['activeId'],
                     hasConstructedBubble=(DATA / 'bubble-design.json').is_file(),
                     hasCustomBubble=(DATA / 'bubble.png').is_file(), visible=app.pets_visible,
-                    locked=not app.drag_enabled, gameMode=app.game_mode, opacity=app.opacity, scale=app.pet_scale)
+                    locked=not app.drag_enabled, gameMode=app.game_mode, opacity=app.opacity, scale=app.pet_scale,
+                    micEnabled=bool(getattr(app, 'mic_enabled', False)),
+                    micDevice=int(getattr(app, 'mic_device', -1)),
+                    micDevices=list_input_devices(),
+                    micThreshold=int(getattr(app, 'mic_threshold', 18)),
+                    micMode=getattr(app, 'mic_mode', 'vad'),
+                    micHotkey=getattr(app, 'mic_hotkey', ''),
+                    micMuted=bool(getattr(app, 'mic_muted', False)),
+                    micBounce=bool(getattr(app, 'mic_bounce', True)),
+                    micLevel=int(getattr(voice, 'level', 0)) if voice else 0,
+                    micSpeaking=bool(getattr(voice, 'speaking', False)) if voice else False,
+                    micError=str(getattr(voice, 'error', '')) if voice else '',
+                    discordRpcEnabled=bool(getattr(app, 'discord_rpc_enabled', False)),
+                    discordClientId=str(getattr(app, 'discord_client_id', '')),
+                    discordStatus=str(getattr(discord, 'status', 'Выключено')) if discord else 'Выключено')
 
     def dispatch(self, data):
         app = self.app
@@ -783,6 +800,22 @@ class DesktopUI:
                 app.apply_pet_options(pet)
             app.schedule_settings_save()
             return self.state()
+        if command == 'voice-options':
+            if 'micEnabled' in data: app.mic_enabled = data['micEnabled'] is True
+            if 'micDevice' in data: app.mic_device = max(-1, min(64, int(data['micDevice'])))
+            if 'micThreshold' in data: app.mic_threshold = max(1, min(100, int(data['micThreshold'])))
+            if 'micMode' in data and data['micMode'] in ('vad', 'ptt'): app.mic_mode = data['micMode']
+            if 'micHotkey' in data and isinstance(data['micHotkey'], str) and len(data['micHotkey']) <= 24:
+                app.mic_hotkey = data['micHotkey'].strip()
+            if 'micMuted' in data: app.mic_muted = data['micMuted'] is True
+            if 'micBounce' in data: app.mic_bounce = data['micBounce'] is True
+            if 'discordRpcEnabled' in data: app.discord_rpc_enabled = data['discordRpcEnabled'] is True
+            if 'discordClientId' in data and isinstance(data['discordClientId'], str):
+                app.discord_client_id = data['discordClientId'].strip()[:24]
+            app.apply_voice_config()
+            app.apply_discord_config()
+            app.schedule_settings_save()
+            return self.state()
         if command == 'reset-positions':
             app.reset_positions()
             return self.state()
@@ -832,6 +865,13 @@ class DesktopUI:
             folder.mkdir(parents=True, exist_ok=True)
             os.startfile(str(folder))
             return self.state()
+        if command == "model-folder":
+            model_path = self.get_model(data.get("model") or app.model.get())
+            folder = model_path.parent
+            if not folder.is_dir():
+                raise ValueError("Папка модели не найдена на диске.")
+            os.startfile(str(folder))
+            return dict(self.state(), path=str(folder))
         if command == "hide":
             self.root.after(100, self.hide)
         elif command == "leave":
@@ -908,7 +948,12 @@ class DesktopUI:
                     images[ref] = "data:image/png;base64," + base64.b64encode(image_path(model, ref).read_bytes()).decode()
         afk = document.get("afk")
         if afk:
-            afk = dict(interval=afk["interval"], enabled=afk["enabled"], frames=["data:image/png;base64," + base64.b64encode(image_path(model, frame).read_bytes()).decode() for frame in afk["frames"]])
+            afk = dict(
+                interval=afk["interval"],
+                enabled=afk["enabled"],
+                delay=afk.get("delay", 15),
+                frames=["data:image/png;base64," + base64.b64encode(image_path(model, frame).read_bytes()).decode() for frame in afk["frames"]],
+            )
         return dict(afk=afk, name=model.name.removesuffix(".model3.json"), layers=[
             {**layer, "image": images[layer["image"]], "alternate": images.get(layer["alternate"])}
             for layer in document["layers"]])
@@ -953,7 +998,12 @@ class DesktopUI:
                     if not isinstance(data, str) or not data.startswith("data:image/png;base64,"):
                         raise ValueError("Неверное изображение АФК.")
                     refs.append(import_image(model, base64.b64decode(data.partition(",")[2], validate=True)))
-                afk_saved = dict(frames=refs, interval=afk.get("interval", .5), enabled=afk.get("enabled", True))
+                afk_saved = dict(
+                    frames=refs,
+                    interval=afk.get("interval", .5),
+                    enabled=afk.get("enabled", True),
+                    delay=afk.get("delay", 15),
+                )
             document = validate({"version": 1, "layers": layers, "afk": afk_saved})
             (stage / "pet-layer-model.json").write_text(json.dumps(document, ensure_ascii=False), "utf-8")
             result = variants / model_key(model)

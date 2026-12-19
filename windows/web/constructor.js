@@ -5,18 +5,20 @@
   const presets = {
     body: ["Тело", "always", "show"],
     eyes: ["Глаза", "blink", "replace"],
+    mouth: ["Рот", "mic", "replace"],
     mouse: ["Рука с мышью", "cursor", "move"],
     keyboard: ["Рука с клавиатурой", "key", "replace"],
     extra: ["Дополнительный слой", "key", "show"]
   };
-  let records = [], cursor = [0, 0], blinkEnd = 0, blinkNext = 0, revision = 0;
+  let records = [], cursor = [0, 0], blinkEnd = 0, blinkNext = 0, voiceEnd = 0, revision = 0, loadedModel = null;
   let timer = 0, afkFrames = [], afkPreview = false;
   const afkPanel = document.createElement("fieldset");
   afkPanel.className = "afk-settings";
-  afkPanel.innerHTML = `<legend>Режим отсутствия</legend><p>Питомец засыпает после бездействия</p><label class="afk-enable">Включить АФК <input type="checkbox" checked></label><div class="afk-delay"><span>Через</span><strong>15 минут бездействия</strong></div><p>Кадры сна · заменяют всю модель</p><div class="afk-frames"></div><label class="afk-picker" title="Добавить кадры сна">＋<input class="visually-hidden" type="file" accept="image/png,image/jpeg,image/webp" multiple></label><p class="afk-count">Кадры не выбраны</p><label>Длительность кадра, сек. <input type="number" min="0.05" max="60" step="0.05" value="0.5"></label><div class="buttons"><button type="button" class="afk-preview">Проверить АФК</button><button type="button" class="afk-clear">Убрать кадры</button></div>`;
+  afkPanel.innerHTML = `<legend>Режим отсутствия</legend><p>Питомец засыпает после бездействия</p><label class="afk-enable">Включить АФК <input type="checkbox" checked></label><label class="afk-delay">Через, мин. <input class="afk-delay-input" type="number" min="1" max="60" step="1" value="15"></label><p>Кадры сна · заменяют всю модель</p><div class="afk-frames"></div><label class="afk-picker" title="Добавить кадры сна">＋<input class="visually-hidden" type="file" accept="image/png,image/jpeg,image/webp" multiple></label><p class="afk-count">Кадры не выбраны</p><label>Длительность кадра, сек. <input class="afk-interval-input" type="number" min="0.05" max="60" step="0.05" value="0.5"></label><div class="buttons"><button type="button" class="afk-preview">Проверить АФК</button><button type="button" class="afk-clear">Убрать кадры</button></div>`;
   byId("afk-column").append(afkPanel);
   const afkEnabled = afkPanel.querySelector('input[type=checkbox]');
-  const afkFiles = afkPanel.querySelector('input[type=file]'), afkInterval = afkPanel.querySelector('input[type=number]');
+  const afkDelay = afkPanel.querySelector('.afk-delay-input');
+  const afkFiles = afkPanel.querySelector('input[type=file]'), afkInterval = afkPanel.querySelector('.afk-interval-input');
   const afkCount = afkPanel.querySelector('.afk-count'), afkButton = afkPanel.querySelector('.afk-preview');
   const afkFrameList = afkPanel.querySelector('.afk-frames');
   const afkImage = document.createElement('img');
@@ -57,7 +59,10 @@
     }
     records.forEach((layer, index) => {
       const img = stage.children[index];
-      const active = layer.mode === "toggle" ? !!layer.toggled : layer.trigger === "blink" ? now < blinkEnd : now < (layer.until || 0);
+      const active = layer.mode === "toggle" ? !!layer.toggled
+        : layer.trigger === "blink" ? now < blinkEnd
+        : layer.trigger === "mic" ? now < voiceEnd
+        : now < (layer.until || 0);
       const source = active && layer.mode === "replace" ? layer.alternate || layer.image : layer.image;
       img.hidden = !source || (["show", "toggle"].includes(layer.mode) && !["always", "cursor"].includes(layer.trigger) && !active);
       if (source && img.getAttribute("src") !== source) img.src = source;
@@ -128,7 +133,7 @@
       field("Слой", "name", {maxLength:80});
       field(layer.image ? "Заменить основной кадр" : "Основной кадр", "image", {type:"file",accept:"image/png,image/jpeg,image/webp"});
       field(layer.alternate ? "Заменить второй кадр" : "Второй кадр", "alternate", {type:"file",accept:"image/png,image/jpeg,image/webp"});
-      field("Событие", "trigger", {options:[["always","Всегда"],["blink","Случайное моргание"],["cursor","Курсор"],["key","Клавиатура"],["mouse","Кнопка мыши"]]});
+      field("Событие", "trigger", {options:[["always","Всегда"],["blink","Случайное моргание"],["cursor","Курсор"],["key","Клавиатура"],["mouse","Кнопка мыши"],["mic","Микрофон (голос)"]]});
       field("Действие", "mode", {options:[["show","Показать"],["toggle","Показать (переключатель)"],["replace","Заменить кадр"],["move","Подвинуть"]]});
       if (layer.trigger === "key") {
         const keys = [["any","Любая клавиша"]];
@@ -192,6 +197,7 @@
     if (!event.repeat) trigger("key", `vk:${event.keyCode}`);
   };
   byId("pet-blink").onclick = () => { blinkEnd = performance.now() + 150; render(); };
+  byId("pet-voice-test")?.addEventListener("click", () => { voiceEnd = performance.now() + 1600; render(); });
   window.setEditorMode = function setEditorMode(mode) {
     const petPanel = panel;
     const bubblePanel = byId("bubble-constructor");
@@ -209,7 +215,7 @@
   byId("constructor-open").onclick = () => window.setEditorMode("pet");
   byId("bubble-constructor-open")?.addEventListener("click", () => window.setEditorMode("bubble"));
   byId("legacy-editor-open")?.addEventListener("click", () => window.setEditorMode("legacy"));
-  byId("pet-new").onclick = () => { revision++; records=[]; afkFrames=[]; afkPreview=false; afkFiles.value=""; updateAfkCount(); name.value=""; status.textContent=""; redraw(); };
+  byId("pet-new").onclick = () => { revision++; loadedModel = null; records=[]; afkFrames=[]; afkPreview=false; afkFiles.value=""; updateAfkCount(); name.value=""; status.textContent=""; redraw(); };
   byId("pet-add").onclick = () => {
     if (records.length >= 32) return;
     const [label,trigger,mode] = presets[byId("pet-kind").value];
@@ -222,17 +228,29 @@
       const data = await api("pet-load",{model});
       if (request !== revision) return;
       if (!data.layers) throw Error("Откройте конструктор вне комнаты.");
-      records = data.layers; afkEnabled.checked=data.afk?.enabled !== false; afkFrames=data.afk?.frames || []; afkInterval.value=data.afk?.interval || .5; afkPreview=false; updateAfkCount(); name.value=data.name; status.textContent="Слои загружены."; redraw();
+      loadedModel = model;
+      records = data.layers; afkEnabled.checked=data.afk?.enabled !== false; afkDelay.value=data.afk?.delay ?? 15; afkFrames=data.afk?.frames || []; afkInterval.value=data.afk?.interval || .5; afkPreview=false; updateAfkCount(); name.value=data.name; status.textContent="Слои загружены."; redraw();
     } catch (error) { if (request === revision) fail(error); }
   }
   byId("pet-load").onclick = () => load(byId("editor-model").value);
   byId("pet-jane").onclick = () => load(state?.models.find(value=>value.startsWith("JaneDoe — конструктор ·")));
+  byId("pet-folder")?.addEventListener("click", async () => {
+    const targetModel = (loadedModel && state?.models?.includes(loadedModel))
+      ? loadedModel
+      : (byId("editor-model").value || byId("model").value);
+    if (!targetModel) { status.textContent = "Выберите или сохраните модель питомца."; return; }
+    try {
+      const data = await api("model-folder", {model: targetModel});
+      status.textContent = data.path ? `Папка модели: ${data.path}` : "Папка модели открыта.";
+    } catch (error) { fail(error); }
+  });
   byId("pet-save").onclick = async () => {
     const save = byId("pet-save");
     save.disabled = true;
     try {
-      const data = await api("pet-save",{name:name.value,layers:records,afk:afkFrames.length ? {frames:afkFrames, interval:Number(afkInterval.value), enabled:afkEnabled.checked} : null});
+      const data = await api("pet-save",{name:name.value,layers:records,afk:afkFrames.length ? {frames:afkFrames, interval:Number(afkInterval.value), delay:Math.max(1, Math.min(60, Number(afkDelay.value) || 15)), enabled:afkEnabled.checked} : null});
       if (!data.models) throw Error("Сохранение недоступно.");
+      loadedModel = data.model || null;
       applyState(data,true);
       status.textContent = "Питомец сохранён и выбран для комнаты.";
     } catch (error) { fail(error); }

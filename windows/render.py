@@ -326,6 +326,10 @@ class LayeredPet:
             self.state.activate(command[1], now)
         elif command[0] == "toggles":
             self.state.set_toggles(command[1])
+        elif command[0] == "speaking":
+            self.state.set_speaking(bool(command[1]), now)
+        elif command[0] == "afk":
+            self.state.set_afk(bool(command[1]), now)
         elif command[0] == "opacity":
             self.overlay.blend.opacity = round(command[1] * 255 / 100)
         elif command[0] == "visible":
@@ -372,11 +376,16 @@ class RenderPet:
         self.until = dict.fromkeys(bindings, 0.)
         self.pointer = (0., 0., 0.)
         self.moving_until = 0.
+        self.speaking = False
+        self.mouth_param = "ParamMouthOpenY" if "ParamMouthOpenY" in params else None
 
     def command(self, command, now):
         if isinstance(command, (list, tuple)) and not command:
             return
-        if isinstance(command, list) and command[0] in ("activity", "effects", "toggles"):
+        if isinstance(command, list) and command[0] == "speaking":
+            self.speaking = bool(command[1])
+            return
+        if isinstance(command, list) and command[0] in ("activity", "effects", "toggles", "afk"):
             return
         if isinstance(command, (list, tuple)) and command[0] == "opacity":
             self.overlay.blend.opacity = round(command[1] * 255 / 100)
@@ -409,6 +418,8 @@ class RenderPet:
         # Even a custom model without BongoCat hand parameters can acknowledge a tap.
         bounce = any(now < until[p] and p not in mapped for p in until)
         model.SetOffsetY(.05 if bounce else 0)
+        if self.mouth_param:
+            model.SetSaveParamById(self.mouth_param, 0.85 if self.speaking else 0.0)
         model.Update()
         model.Draw()
         pixels = GL.glReadPixels(0, 0, width, height, GL.GL_BGRA, GL.GL_UNSIGNED_BYTE)

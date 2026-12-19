@@ -70,6 +70,10 @@ function applyState(data, reset = false) {
   }
   for (const id of [...editable, "host", "join", "pick", "editor-tab"]) byId(id).disabled = data.busy || pending;
   for (const id of ["host", "join"]) byId(id).disabled ||= !data.models.length;
+  for (const id of ["pet-folder", "editor-model-folder"]) {
+    const btn = byId(id);
+    if (btn) btn.disabled = !data.models.length;
+  }
   if (data.connected && data.mode === data.modes[1]) byId("address").disabled = false;
   byId("invite").hidden = !data.connected;
   byId("leave").hidden = !data.busy;
@@ -88,6 +92,11 @@ function applyState(data, reset = false) {
     byId("pick").hidden = data.layeredOnly;
     byId("close").hidden = true;
     byId("linux-quit").hidden = false;
+  }
+  const voiceSec = byId("voice-discord-section");
+  if (voiceSec) {
+    voiceSec.hidden = !!data.linux;
+    if (!data.linux) updateVoiceDiscordUI(data);
   }
   modeFields();
   updateBubblePetBadge(byId("nick").value || data.nick);
@@ -374,6 +383,16 @@ byId("pick").onclick = () => perform("pick", {model: byId("model").value});
 byId("models-folder").onclick = () => perform("models-folder", {}, false);
 byId("import-folder").onclick = () => perform("import-folder", {}, false);
 byId("logs-folder").onclick = () => perform("logs-folder", {}, false);
+byId("editor-model-folder")?.addEventListener("click", async () => {
+  const targetModel = byId("editor-model").value || byId("model").value;
+  if (!targetModel) { saveStatus.textContent = "Выберите модель питомца."; return; }
+  try {
+    const result = await api("model-folder", {model: targetModel});
+    saveStatus.textContent = result.path ? `Папка модели: ${result.path}` : "Папка модели открыта.";
+  } catch (error) {
+    saveStatus.textContent = error.message;
+  }
+});
 byId("reset-positions").onclick = () => perform("reset-positions", {}, false);
 byId("check-update").onclick = () => perform("check-update", {}, false);
 byId("update-link").onclick = () => perform(state?.canAutoUpdate ? "install-update" : "open-update", {}, false);
@@ -440,9 +459,118 @@ async function poll() {
     try { applyState(await api("state")); }
     catch (error) { byId("status").textContent = "Приложение отключено."; }
   }
-  setTimeout(poll, 650);
+  const fast = !settings.hidden && !!state?.micEnabled;
+  setTimeout(poll, fast ? 120 : 650);
 }
 poll();
+
+function formatHotkey(code) {
+  if (!code) return "Не назначена";
+  if (code.startsWith("mouse:")) {
+    return ({0: "Mouse L", 1: "Mouse M", 2: "Mouse R", 3: "Mouse 4", 4: "Mouse 5"})[code.slice(6)] || code;
+  }
+  if (code.startsWith("vk:")) {
+    const vk = Number(code.slice(3));
+    if ((vk >= 48 && vk <= 57) || (vk >= 65 && vk <= 90)) return String.fromCharCode(vk);
+    if (vk >= 112 && vk <= 135) return `F${vk - 111}`;
+    return ({13: "Enter", 16: "Shift", 17: "Ctrl", 18: "Alt", 20: "CapsLock", 32: "Пробел", 192: "~"})[vk] || `VK ${vk}`;
+  }
+  return code;
+}
+
+let recordingHotkey = false;
+function updateVoiceDiscordUI(data) {
+  byId("mic-enabled").checked = !!data.micEnabled;
+  byId("mic-bounce").checked = data.micBounce !== false;
+  byId("discord-rpc-enabled").checked = !!data.discordRpcEnabled;
+  const devSelect = byId("mic-device");
+  const devices = Array.isArray(data.micDevices) ? data.micDevices : [{id: -1, name: "По умолчанию"}];
+  const devSig = JSON.stringify(devices);
+  if (devSelect.dataset.signature !== devSig) {
+    devSelect.dataset.signature = devSig;
+    devSelect.replaceChildren(...devices.map(d => new Option(d.name, String(d.id))));
+  }
+  if (document.activeElement !== devSelect) devSelect.value = String(data.micDevice ?? -1);
+  if (document.activeElement !== byId("mic-mode")) byId("mic-mode").value = data.micMode || "vad";
+  if (document.activeElement !== byId("mic-threshold")) byId("mic-threshold").value = data.micThreshold ?? 18;
+  byId("mic-threshold-value").textContent = `${byId("mic-threshold").value}%`;
+  byId("mic-meter-fill").style.width = `${Math.max(0, Math.min(100, data.micLevel ?? 0))}%`;
+  byId("mic-meter-threshold").style.left = `${byId("mic-threshold").value}%`;
+  const speakBadge = byId("mic-speaking-badge");
+  const muted = !!data.micMuted;
+  speakBadge.textContent = muted ? "Мьют" : (data.micSpeaking ? "Говорит" : "Тихо");
+  speakBadge.dataset.speaking = String(!muted && !!data.micSpeaking);
+  byId("mic-mute-btn").textContent = muted ? "Включить микрофон" : "Замьютить";
+  if (!recordingHotkey) byId("mic-hotkey-btn").textContent = formatHotkey(data.micHotkey);
+  const errEl = byId("mic-error");
+  errEl.hidden = !data.micError;
+  errEl.textContent = data.micError || "";
+  if (document.activeElement !== byId("discord-client-id")) byId("discord-client-id").value = data.discordClientId || "";
+  byId("discord-status").textContent = data.discordStatus || "Выключено";
+}
+
+function sendVoiceOption(extra) {
+  return perform("voice-options", extra, false);
+}
+byId("mic-enabled").onchange = () => sendVoiceOption({micEnabled: byId("mic-enabled").checked});
+byId("mic-device").onchange = () => sendVoiceOption({micDevice: Number(byId("mic-device").value)});
+byId("mic-mode").onchange = () => sendVoiceOption({micMode: byId("mic-mode").value});
+byId("mic-bounce").onchange = () => sendVoiceOption({micBounce: byId("mic-bounce").checked});
+byId("mic-threshold").oninput = () => {
+  byId("mic-threshold-value").textContent = `${byId("mic-threshold").value}%`;
+  byId("mic-meter-threshold").style.left = `${byId("mic-threshold").value}%`;
+};
+byId("mic-threshold").onchange = () => sendVoiceOption({micThreshold: Number(byId("mic-threshold").value)});
+byId("mic-mute-btn").onclick = () => sendVoiceOption({micMuted: !state?.micMuted});
+byId("discord-rpc-enabled").onchange = () => sendVoiceOption({discordRpcEnabled: byId("discord-rpc-enabled").checked});
+let discordIdTimer;
+byId("discord-client-id").oninput = () => {
+  clearTimeout(discordIdTimer);
+  discordIdTimer = setTimeout(() => sendVoiceOption({discordClientId: byId("discord-client-id").value.trim()}), 450);
+};
+byId("discord-portal-copy").onclick = async () => {
+  const url = "https://discord.com/developers/applications";
+  const btn = byId("discord-portal-copy");
+  try {
+    await navigator.clipboard.writeText(url);
+  } catch (error) {
+    const tmp = document.createElement("textarea");
+    tmp.value = url;
+    document.body.append(tmp);
+    tmp.select();
+    document.execCommand("copy");
+    tmp.remove();
+  }
+  btn.textContent = "Скопировано";
+  setTimeout(() => { btn.textContent = "Скопировать ссылку"; }, 1600);
+};
+byId("mic-hotkey-clear").onclick = () => {
+  recordingHotkey = false;
+  sendVoiceOption({micHotkey: ""});
+};
+byId("mic-hotkey-btn").onclick = () => {
+  recordingHotkey = true;
+  byId("mic-hotkey-btn").textContent = "Нажмите клавишу… (Esc — отмена)";
+  const finish = code => {
+    window.removeEventListener("keydown", onKey, true);
+    window.removeEventListener("mousedown", onMouse, true);
+    recordingHotkey = false;
+    if (code !== null) sendVoiceOption({micHotkey: code});
+    else if (state) byId("mic-hotkey-btn").textContent = formatHotkey(state.micHotkey);
+  };
+  const onKey = ev => {
+    ev.preventDefault(); ev.stopPropagation();
+    if (ev.key === "Escape") return finish(null);
+    if (ev.keyCode) finish(`vk:${ev.keyCode}`);
+  };
+  const onMouse = ev => {
+    if (ev.target === byId("mic-hotkey-btn")) return;
+    ev.preventDefault(); ev.stopPropagation();
+    finish(`mouse:${ev.button}`);
+  };
+  window.addEventListener("keydown", onKey, true);
+  window.addEventListener("mousedown", onMouse, true);
+};
 
 
 byId("linux-quit").onclick = () => perform("quit", {}, false);
