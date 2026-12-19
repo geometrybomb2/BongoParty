@@ -22,6 +22,7 @@ WEB = Path(__file__).with_name("web")
 DATA = Path(os.environ["LOCALAPPDATA"]) / "BongoCatParty"
 MAX_BODY = 90 * 1024 * 1024
 MAX_SYNCED_BUBBLE_B64 = 24000
+MAX_SAVED_BUBBLES = 24
 BUBBLE_STYLES = {'cream': '#6f4a35', 'lavender': '#5b3e78', 'night': '#f3efff', 'custom': '#654d42', 'constructed': '#f3efff'}
 _bubble_payload_cache = None
 
@@ -55,15 +56,116 @@ def bubble_design():
     return json.loads(json.dumps(DEFAULT_BUBBLE_SPEC))
 
 
-def save_bubble_design(raw):
+def _write_saved_bubbles(lib):
+    DATA.mkdir(parents=True, exist_ok=True)
+    tmp = DATA / 'bubble-designs.tmp'
+    tmp.write_text(json.dumps(lib, ensure_ascii=True), 'utf-8')
+    tmp.replace(DATA / 'bubble-designs.json')
+
+
+def saved_bubbles():
+    from bubble_render import sanitize_bubble_spec
+    path = DATA / 'bubble-designs.json'
+    if path.is_file():
+        try:
+            raw = json.loads(path.read_text('utf-8'))
+            items = []
+            if isinstance(raw, dict) and isinstance(raw.get('items'), list):
+                for idx, entry in enumerate(raw['items'][:MAX_SAVED_BUBBLES]):
+                    if not isinstance(entry, dict):
+                        continue
+                    bid = entry.get('id')
+                    bname = entry.get('name')
+                    try:
+                        spec = sanitize_bubble_spec(entry.get('spec'))
+                    except (ValueError, TypeError):
+                        continue
+                    items.append({
+                        'id': bid[:24] if isinstance(bid, str) and bid else f'b_{idx + 1}',
+                        'name': bname.strip()[:32] if isinstance(bname, str) and bname.strip() else f'Свой {len(items) + 1}',
+                        'spec': spec,
+                    })
+            active_id = raw.get('activeId') if isinstance(raw, dict) else None
+            if active_id not in {item['id'] for item in items}:
+                active_id = None
+            return {'activeId': active_id, 'items': items}
+        except (OSError, ValueError, TypeError):
+            pass
+    legacy = DATA / 'bubble-design.json'
+    if legacy.is_file():
+        try:
+            spec = sanitize_bubble_spec(json.loads(legacy.read_text('utf-8')))
+            active = 'b_initial' if bubble_style() == 'constructed' else None
+            return {'activeId': active, 'items': [{'id': 'b_initial', 'name': 'Свой', 'spec': spec}]}
+        except (OSError, ValueError, TypeError):
+            pass
+    return {'activeId': None, 'items': []}
+
+
+def save_bubble_design(raw, *, name=None, bubble_id=None, save_to_library=True):
     global _bubble_payload_cache
     from bubble_render import sanitize_bubble_spec
     spec = sanitize_bubble_spec(raw, compact_images=True)
+    lib = saved_bubbles()
     DATA.mkdir(parents=True, exist_ok=True)
     (DATA / 'bubble-design.json').write_text(json.dumps(spec, ensure_ascii=True), 'utf-8')
     _bubble_payload_cache = None
     set_bubble_style('constructed')
+
+    items = lib['items']
+    if save_to_library:
+        clean_name = name.strip()[:32] if isinstance(name, str) and name.strip() else ''
+        target = next((item for item in items if item['id'] == bubble_id), None) if isinstance(bubble_id, str) else None
+        if target is not None:
+            target['spec'] = spec
+            if clean_name:
+                target['name'] = clean_name
+            lib['activeId'] = target['id']
+        else:
+            if len(items) >= MAX_SAVED_BUBBLES:
+                raise ValueError(f'Можно сохранить не более {MAX_SAVED_BUBBLES} пузырьков.')
+            new_id = 'b_' + secrets.token_hex(4)
+            items.append({'id': new_id, 'name': clean_name or f'Свой {len(items) + 1}', 'spec': spec})
+            lib['activeId'] = new_id
+    else:
+        lib['activeId'] = None
+    _write_saved_bubbles(lib)
     return spec
+
+
+def select_saved_bubble(bubble_id):
+    global _bubble_payload_cache
+    lib = saved_bubbles()
+    item = next((entry for entry in lib['items'] if entry['id'] == bubble_id), None)
+    if item is None:
+        raise ValueError('Пузырёк не найден.')
+    DATA.mkdir(parents=True, exist_ok=True)
+    (DATA / 'bubble-design.json').write_text(json.dumps(item['spec'], ensure_ascii=True), 'utf-8')
+    _bubble_payload_cache = None
+    set_bubble_style('constructed')
+    lib['activeId'] = item['id']
+    _write_saved_bubbles(lib)
+    return item
+
+
+def delete_saved_bubble(bubble_id):
+    global _bubble_payload_cache
+    from bubble_render import DEFAULT_BUBBLE_SPEC
+    lib = saved_bubbles()
+    remaining = [entry for entry in lib['items'] if entry['id'] != bubble_id]
+    if len(remaining) == len(lib['items']):
+        raise ValueError('Пузырёк не найден.')
+    lib['items'] = remaining
+    if lib['activeId'] == bubble_id:
+        if remaining:
+            lib['activeId'] = remaining[0]['id']
+            (DATA / 'bubble-design.json').write_text(json.dumps(remaining[0]['spec'], ensure_ascii=True), 'utf-8')
+        else:
+            lib['activeId'] = None
+            (DATA / 'bubble-design.json').write_text(json.dumps(DEFAULT_BUBBLE_SPEC, ensure_ascii=True), 'utf-8')
+        _bubble_payload_cache = None
+    _write_saved_bubbles(lib)
+    return lib
 
 
 def bubble_image_path():
@@ -612,6 +714,7 @@ class DesktopUI:
     def state(self):
         from network import ROOM_LIMIT
         app = self.app
+        lib = saved_bubbles()
         return dict(nick=app.nick.get(), model=app.model.get(), models=list(app.models),
                     mode=app.transport.get(), modes=list(app.mode.cget("values")),
                     address=app.address.get(), code=app.code.get(), status=app.status.get(),
@@ -623,6 +726,8 @@ class DesktopUI:
                     updateNotes=getattr(self.updates, 'notes', ''), updateVersion=self.updates.latest,
                     bubbleStyle=bubble_style(),
                     bubbleDesign=bubble_design(),
+                    savedBubbles=lib['items'],
+                    activeBubbleId=lib['activeId'],
                     hasConstructedBubble=(DATA / 'bubble-design.json').is_file(),
                     hasCustomBubble=(DATA / 'bubble.png').is_file(), visible=app.pets_visible,
                     locked=not app.drag_enabled, gameMode=app.game_mode, opacity=app.opacity, scale=app.pet_scale)
@@ -654,7 +759,18 @@ class DesktopUI:
             set_bubble_style(data.get('style'))
             return self.state()
         if command == 'bubble-design-save':
-            save_bubble_design(data.get('design'))
+            save_bubble_design(
+                data.get('design'),
+                name=data.get('name'),
+                bubble_id=data.get('id'),
+                save_to_library=data.get('saveToLibrary', True) is not False,
+            )
+            return self.state()
+        if command == 'bubble-design-select':
+            select_saved_bubble(data.get('id'))
+            return self.state()
+        if command == 'bubble-design-delete':
+            delete_saved_bubble(data.get('id'))
             return self.state()
         if command == 'desktop-options':
             if 'visible' in data and app.pets_visible != (data['visible'] is not False):

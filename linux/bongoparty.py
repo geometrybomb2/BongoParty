@@ -678,6 +678,7 @@ class Party(webui.DesktopUI):
         return self.updates.download_installer(self._on_update_ready)
 
     def state(self):
+        lib = webui.saved_bubbles()
         return dict(nick=self.nick, model=self.model, models=list(self.models), mode=self.mode,
                     modes=MODES, address=self.address, code=self.code, status=self.status,
                     busy=self.busy, connected=self.client is not None, count=len(self.pets),
@@ -689,6 +690,7 @@ class Party(webui.DesktopUI):
                     updateProgress=self.updates.progress, updateNotes=getattr(self.updates, 'notes', ''),
                     updateVersion=self.updates.latest,
                     bubbleStyle=webui.bubble_style(), bubbleDesign=webui.bubble_design(),
+                    savedBubbles=lib['items'], activeBubbleId=lib['activeId'],
                     hasConstructedBubble=(DATA / 'bubble-design.json').is_file(),
                     hasCustomBubble=(DATA / 'bubble.png').is_file())
 
@@ -717,7 +719,18 @@ class Party(webui.DesktopUI):
             webui.set_bubble_style(data.get('style'))
             return self.state()
         if action == 'bubble-design-save':
-            webui.save_bubble_design(data.get('design'))
+            webui.save_bubble_design(
+                data.get('design'),
+                name=data.get('name'),
+                bubble_id=data.get('id'),
+                save_to_library=data.get('saveToLibrary', True) is not False,
+            )
+            return self.state()
+        if action == 'bubble-design-select':
+            webui.select_saved_bubble(data.get('id'))
+            return self.state()
+        if action == 'bubble-design-delete':
+            webui.delete_saved_bubble(data.get('id'))
             return self.state()
         if action == 'reset-positions':
             self.reset_positions()

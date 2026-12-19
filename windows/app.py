@@ -878,7 +878,7 @@ class App:
             pet.hit.withdraw()
             if pet.fallback:
                 pet.fallback.withdraw()
-        for _, bubble, _ in pet.chat_entries:
+        for _, bubble, *_ in pet.chat_entries:
             bubble.deiconify() if self.pets_visible else bubble.withdraw()
 
     def set_opacity(self, value):

@@ -43,10 +43,14 @@ input[type=range] { width: 100%; accent-color: var(--accent); margin: 5px 0 }
 .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 15px }
 .bubble-picker { display: grid; gap: 8px; margin: 15px 0; color: var(--muted); font-size: 13px }
 .bubble-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 8px }
-.bubble-choices button { min-width: 0; padding: 10px 8px 8px; white-space: normal; display: flex; flex-direction: column; align-items: center; gap: 6px; background: #211c26 }
-.bubble-choices button[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), 0 6px 18px #d579d428; background: #2a2130 }
-.bubble-choices small { font-size: 12px; color: var(--muted) }
+.bubble-tile { position: relative }
+.bubble-choices > button, .bubble-select { width: 100%; height: 100%; min-width: 0; padding: 10px 8px 8px; white-space: normal; display: flex; flex-direction: column; align-items: center; justify-content: space-between; gap: 6px; background: #211c26 }
+.bubble-choices > button[aria-pressed="true"], .bubble-select[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), 0 6px 18px #d579d428; background: #2a2130 }
+.bubble-choices small { font-size: 12px; color: var(--muted); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .bubble-choices button[aria-pressed="true"] small { color: #ffd9f0 }
+.bubble-remove { position: absolute; top: 5px; right: 5px; padding: 0; width: 22px; height: 22px; line-height: 20px; font-size: 16px; color: #ffb3bb; background: #572c38; border: 0; border-radius: 6px; z-index: 4 }
+.bubble-remove:hover { background: #743949; border-color: transparent }
+.bubble-choices .bubble-add { min-height: 82px; justify-content: center; font-size: 28px; color: var(--accent) }
 .mini-bubble-stage { width: 100%; min-height: 46px; display: flex; align-items: center; justify-content: center; padding: 6px 8px 2px }
 .mini-bubble-shell { position: relative; display: inline-flex; flex-direction: column; align-items: center; max-width: 100% }
 .mini-bubble-box { position: relative; z-index: 2; padding: 5px 14px; font-size: 12px; font-weight: 600; line-height: 1.25; white-space: nowrap }
@@ -192,6 +196,7 @@ main:has(#editor:not([hidden])) { width:min(97%, 1600px); }
 
 /* Bubble Constructor */
 .bc-top-actions { display:flex; align-items:center; gap:10px; flex-wrap:wrap }
+#bc-name { width:180px }
 .bc-badge { font-size:12px; padding:5px 10px; border-radius:8px; background:#28212b; border:1px solid var(--border); color:var(--muted); font-variant-numeric:tabular-nums }
 .bc-presets-row { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin-bottom:10px }
 .bc-presets-row .buttons { margin:0 }

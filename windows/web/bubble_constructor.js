@@ -115,6 +115,7 @@
   let previewText = SAMPLES.medium;
   let showGuides = false;
   let selectedId = spec.layers[0]?.id || null;
+  let editingId = null;
   let dirty = false;
   let dragLayerIndex = null;
 
@@ -644,26 +645,40 @@
   });
   byId("bc-text-input").oninput = () => renderBubble();
 
-  // Save button
-  byId("bc-save").onclick = async () => {
-    const btn = byId("bc-save");
+  async function saveBubbleDesign(asNew = false) {
+    const btn = asNew ? byId("bc-save-new") : byId("bc-save");
+    const otherBtn = asNew ? byId("bc-save") : byId("bc-save-new");
     btn.disabled = true;
+    otherBtn.disabled = true;
     byId("bc-status").textContent = "Сохраняем…";
     try {
-      const res = await perform("bubble-design-save", { design: buildSaveSpec() }, false);
+      const targetId = asNew ? null : editingId;
+      const customName = byId("bc-name").value.trim();
+      const res = await perform("bubble-design-save", {
+        design: buildSaveSpec(),
+        id: targetId,
+        name: customName,
+        saveToLibrary: true
+      }, false);
       if (res?.bubbleDesign) {
         spec = structuredClone(res.bubbleDesign);
+        editingId = res.activeBubbleId || null;
+        const activeItem = (res.savedBubbles || []).find(item => item.id === editingId);
+        if (activeItem) byId("bc-name").value = activeItem.name;
         dirty = false;
         syncControls();
         renderAll();
-        byId("bc-status").textContent = "Пузырёк сохранён и выбран для комнаты.";
+        byId("bc-status").textContent = asNew ? "Сохранён как новый пузырёк." : "Пузырёк сохранён и выбран для комнаты.";
       }
     } catch (err) {
       byId("bc-status").textContent = err.message || "Не удалось сохранить пузырёк.";
     } finally {
       btn.disabled = false;
+      otherBtn.disabled = false;
     }
-  };
+  }
+  byId("bc-save").onclick = () => saveBubbleDesign(false);
+  byId("bc-save-new").onclick = () => saveBubbleDesign(true);
 
   function matchesPreset(design, preset) {
     if (!design || !preset) return false;
@@ -764,43 +779,92 @@
     const container = byId("settings-bubble-presets");
     if (!container || !currentState) return;
     const isConstructed = currentState.bubbleStyle === "constructed";
-    const matchedKey = isConstructed
+    const activeId = currentState.activeBubbleId || null;
+    const savedList = Array.isArray(currentState.savedBubbles) ? currentState.savedBubbles : [];
+    const matchedPreset = isConstructed && !activeId
       ? Object.keys(PRESETS).find(k => matchesPreset(currentState.bubbleDesign, PRESETS[k])) || null
       : null;
-    const showCustomConstructed = !!currentState.hasConstructedBubble && !Object.keys(PRESETS).some(k => matchesPreset(currentState.bubbleDesign, PRESETS[k]));
-    const sig = JSON.stringify([currentState.bubbleStyle, matchedKey, showCustomConstructed, showCustomConstructed ? currentState.bubbleDesign : null]);
+    const sig = JSON.stringify([currentState.bubbleStyle, activeId, matchedPreset, savedList]);
     if (container.dataset.signature === sig) return;
     container.dataset.signature = sig;
 
     const cards = Object.entries(PRESETS).map(([key, preset]) => {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.setAttribute("aria-pressed", String(matchedKey === key));
+      btn.setAttribute("aria-pressed", String(matchedPreset === key));
       const label = document.createElement("small");
       label.textContent = preset.label;
       btn.append(buildMiniBubblePreview(preset), label);
       btn.onclick = async () => {
         activePreset = key;
+        editingId = null;
+        byId("bc-name").value = "";
         spec = structuredClone(preset);
         selectedId = spec.layers[0]?.id || null;
         dirty = false;
         syncControls();
         renderAll();
-        await perform("bubble-design-save", { design: buildSaveSpec() }, false);
+        await perform("bubble-design-save", { design: buildSaveSpec(), saveToLibrary: false }, false);
       };
       return btn;
     });
 
-    if (showCustomConstructed && currentState.bubbleDesign) {
-      const customBtn = document.createElement("button");
-      customBtn.type = "button";
-      customBtn.setAttribute("aria-pressed", String(isConstructed && !matchedKey));
+    for (const item of savedList) {
+      const tile = document.createElement("div");
+      tile.className = "bubble-tile";
+
+      const selectBtn = document.createElement("button");
+      selectBtn.type = "button";
+      selectBtn.className = "bubble-select";
+      selectBtn.setAttribute("aria-pressed", String(isConstructed && activeId === item.id));
       const label = document.createElement("small");
-      label.textContent = "Свой";
-      customBtn.append(buildMiniBubblePreview(currentState.bubbleDesign), label);
-      customBtn.onclick = () => perform("bubble-style", { style: "constructed" }, false);
-      cards.push(customBtn);
+      label.textContent = item.name;
+      selectBtn.append(buildMiniBubblePreview(item.spec), label);
+      selectBtn.onclick = async () => {
+        editingId = item.id;
+        byId("bc-name").value = item.name;
+        spec = structuredClone(item.spec);
+        activePreset = "";
+        selectedId = spec.layers[0]?.id || null;
+        dirty = false;
+        syncControls();
+        renderAll();
+        await perform("bubble-design-select", { id: item.id }, false);
+      };
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "bubble-remove";
+      delBtn.textContent = "×";
+      delBtn.title = `Удалить «${item.name}»`;
+      delBtn.setAttribute("aria-label", `Удалить «${item.name}»`);
+      delBtn.onclick = async ev => {
+        ev.stopPropagation();
+        if (editingId === item.id) {
+          editingId = null;
+          byId("bc-name").value = "";
+        }
+        await perform("bubble-design-delete", { id: item.id }, false);
+      };
+
+      tile.append(selectBtn, delBtn);
+      cards.push(tile);
     }
+
+    const addBtn = document.createElement("button");
+    addBtn.type = "button";
+    addBtn.className = "bubble-add";
+    addBtn.textContent = "+";
+    addBtn.title = "Создать новый пузырёк";
+    addBtn.setAttribute("aria-label", "Создать новый пузырёк");
+    addBtn.onclick = () => {
+      editingId = null;
+      byId("bc-name").value = "";
+      dirty = true;
+      byId("editor-tab").click();
+      window.setEditorMode?.("bubble");
+    };
+    cards.push(addBtn);
 
     container.replaceChildren(...cards);
   };
@@ -814,12 +878,24 @@
       if (savedPreviews.has(modelName)) showPicture(savedPreviews.get(modelName));
       else preview(modelName);
     }
-    if (!dirty && state?.bubbleDesign) {
-      spec = structuredClone(state.bubbleDesign);
-      activePreset = "";
-      selectedId = spec.layers[0]?.id || null;
-      syncControls();
-      renderAll();
+    if (!dirty && state) {
+      const savedItem = (state.savedBubbles || []).find(item => item.id === state.activeBubbleId);
+      if (savedItem) {
+        editingId = savedItem.id;
+        byId("bc-name").value = savedItem.name;
+        spec = structuredClone(savedItem.spec);
+        activePreset = "";
+        selectedId = spec.layers[0]?.id || null;
+        syncControls();
+        renderAll();
+      } else if (state.bubbleDesign) {
+        editingId = null;
+        spec = structuredClone(state.bubbleDesign);
+        activePreset = "";
+        selectedId = spec.layers[0]?.id || null;
+        syncControls();
+        renderAll();
+      }
     }
   };
 

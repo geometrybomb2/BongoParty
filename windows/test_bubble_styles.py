@@ -52,4 +52,33 @@ payload = webui.bubble_payload()
 assert payload['style'] == 'constructed' and payload['spec']['frame'] == '9slice'
 kind, resolved_spec = webui.resolve_bubble_render(None)
 assert kind == 'spec' and resolved_spec['frame'] == '9slice'
-print('PASS: three built-in styles, constructed vector/9-slice specs, persistence and custom image')
+
+# Multiple saved bubbles + auto-migration + select + update + preset preserve + delete
+lib = webui.saved_bubbles()
+first_id = lib['activeId']
+assert len(lib['items']) == 1 and first_id and first_id.startswith('b_')
+webui.save_bubble_design({**DEFAULT_BUBBLE_SPEC, 'bg': '#112233'}, name='Второй', save_to_library=True)
+lib = webui.saved_bubbles()
+assert len(lib['items']) == 2
+second_id = lib['activeId']
+assert lib['items'][1]['name'] == 'Второй' and lib['items'][1]['spec']['bg'] == '#112233'
+webui.save_bubble_design({**DEFAULT_BUBBLE_SPEC, 'bg': '#445566'}, name='Второй апдейт', bubble_id=second_id, save_to_library=True)
+lib = webui.saved_bubbles()
+assert len(lib['items']) == 2 and lib['items'][1]['name'] == 'Второй апдейт' and lib['items'][1]['spec']['bg'] == '#445566'
+webui.save_bubble_design(DEFAULT_BUBBLE_SPEC, save_to_library=False)
+lib = webui.saved_bubbles()
+assert len(lib['items']) == 2 and lib['activeId'] is None
+webui.select_saved_bubble(second_id)
+assert webui.saved_bubbles()['activeId'] == second_id and webui.bubble_design()['bg'] == '#445566'
+webui.delete_saved_bubble(second_id)
+lib = webui.saved_bubbles()
+assert len(lib['items']) == 1 and lib['activeId'] == first_id
+webui.delete_saved_bubble(first_id)
+lib = webui.saved_bubbles()
+assert len(lib['items']) == 0 and lib['activeId'] is None
+
+# Legacy migration check when bubble-designs.json is absent
+(webui.DATA / 'bubble-designs.json').unlink()
+migrated = webui.saved_bubbles()
+assert len(migrated['items']) == 1 and migrated['items'][0]['id'] == 'b_initial' and migrated['activeId'] == 'b_initial'
+print('PASS: three built-in styles, constructed vector/9-slice specs, multi-bubble library, persistence and custom image')
