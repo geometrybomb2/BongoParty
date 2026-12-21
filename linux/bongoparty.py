@@ -472,6 +472,9 @@ class Party(webui.DesktopUI):
         self.game_mode = preferences.boolean(self.saved_settings, "game_mode", False)
         self.opacity = preferences.integer(self.saved_settings, "opacity", 100, 10, 100)
         self.scale = preferences.integer(self.saved_settings, "scale", 100, 50, 200)
+        from internet_room import normalize_broker
+        self.internet_broker = normalize_broker(preferences.string(self.saved_settings, "internet_broker", "auto", 24))
+        self.broker_probe = {}
         self.cursor = (0., 0.)
         self.last_sent = None
         self.cursor_inbox = queue.Queue(1)
@@ -582,7 +585,8 @@ class Party(webui.DesktopUI):
                     code=self.code, visible=self.visible, locked=self.locked,
                     game_mode=self.game_mode, opacity=self.opacity, scale=self.scale,
                     positions=self.saved_positions, monitors=self.saved_monitors,
-                    hidden_models=sorted(self.hidden_models))
+                    hidden_models=sorted(self.hidden_models),
+                    internet_broker=self.internet_broker)
         try:
             preferences.save(self.settings_path, data)
         except OSError:
@@ -679,6 +683,7 @@ class Party(webui.DesktopUI):
 
     def state(self):
         lib = webui.saved_bubbles()
+        from internet_room import broker_options
         return dict(nick=self.nick, model=self.model, models=list(self.models), mode=self.mode,
                     modes=MODES, address=self.address, code=self.code, status=self.status,
                     busy=self.busy, connected=self.client is not None, count=len(self.pets),
@@ -692,7 +697,10 @@ class Party(webui.DesktopUI):
                     bubbleStyle=webui.bubble_style(), bubbleDesign=webui.bubble_design(),
                     savedBubbles=lib['items'], activeBubbleId=lib['activeId'],
                     hasConstructedBubble=(DATA / 'bubble-design.json').is_file(),
-                    hasCustomBubble=(DATA / 'bubble.png').is_file())
+                    hasCustomBubble=(DATA / 'bubble.png').is_file(),
+                    internetBroker=self.internet_broker,
+                    internetBrokers=broker_options(),
+                    brokerProbe=dict(self.broker_probe))
 
     def dispatch(self, data):
         action = data.get("action")
@@ -734,6 +742,15 @@ class Party(webui.DesktopUI):
             return self.state()
         if action == 'reset-positions':
             self.reset_positions()
+            return self.state()
+        if action == 'internet-broker':
+            from internet_room import normalize_broker
+            self.internet_broker = normalize_broker(data.get('broker'))
+            self.save_settings()
+            return self.state()
+        if action == 'probe-brokers':
+            from internet_room import probe_brokers
+            self.broker_probe = probe_brokers()
             return self.state()
         if action == "import-package":
             if self.busy: raise ValueError("Выйдите из комнаты перед импортом.")
@@ -891,7 +908,9 @@ class Party(webui.DesktopUI):
             try:
                 if mode == MODES[0]:
                     from internet_room import InternetClient
-                    client = InternetClient(nick, key, invite=None if hosting else code, host_credentials=data.get("credentials"), count=count)
+                    client = InternetClient(nick, key, invite=None if hosting else code,
+                                            host_credentials=data.get("credentials"), count=count,
+                                            broker=self.internet_broker)
                 elif hosting:
                     relay = Relay(port=data.get("port", 0), code=data.get("relay_code"))
                     client = Client("127.0.0.1", relay.port, relay.code, nick, key, count=count)

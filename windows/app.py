@@ -656,6 +656,8 @@ class App:
         self.mic_bounce = preferences.boolean(self.saved_settings, "mic_bounce", True)
         self.discord_rpc_enabled = preferences.boolean(self.saved_settings, "discord_rpc_enabled", False)
         self.discord_client_id = preferences.string(self.saved_settings, "discord_client_id", "", 24)
+        from internet_room import normalize_broker
+        self.internet_broker = normalize_broker(preferences.string(self.saved_settings, "internet_broker", "auto", 24))
         self.mic_hotkey_down = False
         self.last_own_activity = time.monotonic()
         self.own_afk_config = None
@@ -747,7 +749,8 @@ class App:
                     mic_hotkey=self.mic_hotkey, mic_muted=self.mic_muted,
                     mic_bounce=self.mic_bounce,
                     discord_rpc_enabled=self.discord_rpc_enabled,
-                    discord_client_id=self.discord_client_id)
+                    discord_client_id=self.discord_client_id,
+                    internet_broker=self.internet_broker)
         try:
             preferences.save(self.settings_path, data)
         except OSError:
@@ -910,7 +913,8 @@ class App:
                 if online:
                     from internet_room import InternetClient
                     client=InternetClient(nick,model,invite=None if hosting else code,
-                                          host_credentials=saved.get("credentials"), count=count)
+                                          host_credentials=saved.get("credentials"), count=count,
+                                          broker=self.internet_broker)
                 elif hosting:
                     relay=Relay(port=saved.get("port", 0), code=saved.get("code"))
                     host,port,key="127.0.0.1",relay.port,relay.code
@@ -1307,7 +1311,11 @@ class App:
                 except Exception:
                     self.gamepad = None
                 self.controls(True)
-                self.status.set("Вы в комнате. Скопируйте приглашение, чтобы позвать друга.")
+                broker_label = getattr(c, "broker_name", "") if self.transport.get() == INTERNET else ""
+                if broker_label:
+                    self.status.set(f"Вы в комнате ({broker_label}). Скопируйте приглашение, чтобы позвать друга.")
+                else:
+                    self.status.set("Вы в комнате. Скопируйте приглашение, чтобы позвать друга.")
                 if hosting:
                     data = {"mode": self.transport.get(), "nick": self.nick.get(), "model": self.model.get()}
                     if r:

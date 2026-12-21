@@ -239,6 +239,9 @@ class ModelShare:
         self.download = None
         self.next_reply = 0.
         self.package_expires = 0.
+        self.chunk = max(512, min(CHUNK, int(getattr(client, "asset_chunk", CHUNK))))
+        self.reply_interval = 0.025 if self.chunk < CHUNK else 0.075
+        self.next_chunk_delay = 0.03 if self.chunk < CHUNK else 0.09
         threading.Thread(target=self._run, daemon=True).start()
 
     def want(self, remote_id, key):
@@ -301,7 +304,7 @@ class ModelShare:
                 self.download = None
             return
         self.client.send_asset(download["peer"], dict(op="get", key=download["key"], t=download["transfer"],
-                                                      i=len(download["data"]) // CHUNK))
+                                                      i=len(download["data"]) // self.chunk))
         download["tries"] += 1
         # Stagger retries when several friends request the same model together.
         download["due"] = now + .65 + secrets.randbelow(401) / 1000
@@ -309,14 +312,14 @@ class ModelShare:
     def _message(self, source, message):
         op, key, transfer, index = (message.get(k) for k in ("op", "key", "t", "i"))
         if (not isinstance(transfer, str) or not re.fullmatch(r"[a-f0-9]{16}", transfer)
-                or type(index) is not int or not 0 <= index < (MAX_PACKAGE + CHUNK - 1) // CHUNK):
+                or type(index) is not int or not 0 <= index < (MAX_PACKAGE + self.chunk - 1) // self.chunk):
             return
         if op == "get":
             self._serve(source, key, transfer, index)
             return
         download = self.download
         if (not download or source != download["peer"] or key != download["key"]
-                or transfer != download["transfer"] or index != len(download["data"]) // CHUNK):
+                or transfer != download["transfer"] or index != len(download["data"]) // self.chunk):
             return
         if op == "error":
             self.events.put(("error", (key, "Модель друга недоступна для передачи.")))
@@ -327,14 +330,14 @@ class ModelShare:
         total, encoded = message.get("size"), message.get("data")
         if (type(total) is not int or not len(download["data"]) < total <= MAX_PACKAGE
                 or (download["total"] is not None and total != download["total"])
-                or not isinstance(encoded, str) or len(encoded) > CHUNK * 4 // 3):
+                or not isinstance(encoded, str) or len(encoded) > ((self.chunk + 2) // 3) * 4):
             return
         chunk = base64.b64decode(encoded, validate=True)
-        if len(chunk) != min(CHUNK, total - len(download["data"])):
+        if len(chunk) != min(self.chunk, total - len(download["data"])):
             return
         download["data"].extend(chunk)
         download["total"] = total
-        download["due"] = time.monotonic() + .09
+        download["due"] = time.monotonic() + self.next_chunk_delay
         download["tries"] = 0
         download["recovery"] = 0
         if len(download["data"]) == total:
@@ -345,7 +348,7 @@ class ModelShare:
     def _serve(self, source, key, transfer, index):
         if not self.own_path or key != self.own_key or time.monotonic() < self.next_reply:
             return
-        self.next_reply = time.monotonic() + .075
+        self.next_reply = time.monotonic() + self.reply_interval
         self.package_expires = self.next_reply + 60.
         reply = dict(op="data", key=key, t=transfer, i=index)
         try:
@@ -353,11 +356,11 @@ class ModelShare:
                 if model_key(self.own_path) != self.own_key:
                     raise ValueError("Модель была изменена.")
                 self.package = _pack(self.own_path)
-            start = index * CHUNK
+            start = index * self.chunk
             if start >= len(self.package):
                 return
             reply.update(size=len(self.package),
-                         data=base64.b64encode(self.package[start:start + CHUNK]).decode("ascii"))
+                         data=base64.b64encode(self.package[start:start + self.chunk]).decode("ascii"))
         except (OSError, ValueError, KeyError, TypeError):
             reply["op"] = "error"
         self.client.send_asset(source, reply)

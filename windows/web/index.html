@@ -69,6 +69,21 @@
           <label class="setting-range"><span>Размер питомцев <output id="scale-value">100%</output></span><input id="linux-scale" type="range" min="50" max="200" step="5" value="100"></label>
           <label class="setting-range"><span>Непрозрачность <output id="opacity-value">100%</output></span><input id="linux-opacity" type="range" min="10" max="100" step="5" value="100"></label>
         </div>
+        <div class="settings-section" id="internet-broker-section">
+          <h3>Сервер интернет-комнат</h3>
+          <div class="settings-list">
+            <div class="setting-card">
+              <div class="fields">
+                <label class="wide">Сервер для создания комнаты<select id="internet-broker"></select></label>
+              </div>
+              <small class="setting-hint">В режиме «Авто» BongoParty сам переключится на резервный сервер, если основной недоступен. При входе по приглашению сервер друга выбирается автоматически.</small>
+              <div class="buttons">
+                <button type="button" id="probe-brokers">Проверить серверы</button>
+              </div>
+              <div id="broker-probe-list" class="broker-probe-list"></div>
+            </div>
+          </div>
+        </div>
         <div class="settings-section" id="voice-discord-section">
           <h3>Микрофон и Discord</h3>
           <div class="settings-list">

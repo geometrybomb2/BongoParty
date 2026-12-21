@@ -98,6 +98,7 @@ function applyState(data, reset = false) {
     voiceSec.hidden = !!data.linux;
     if (!data.linux) updateVoiceDiscordUI(data);
   }
+  updateBrokerUI(data);
   modeFields();
   updateBubblePetBadge(byId("nick").value || data.nick);
   if (!editor.hidden && data.busy) showSection(false);
@@ -572,6 +573,49 @@ byId("mic-hotkey-btn").onclick = () => {
   window.addEventListener("mousedown", onMouse, true);
 };
 
+
+function updateBrokerUI(data) {
+  const select = byId("internet-broker");
+  if (!select) return;
+  const options = Array.isArray(data.internetBrokers) ? data.internetBrokers : [];
+  const sig = JSON.stringify(options);
+  if (select.dataset.signature !== sig) {
+    select.dataset.signature = sig;
+    select.replaceChildren(...options.map(item => new Option(item.name, item.id)));
+  }
+  if (document.activeElement !== select) select.value = data.internetBroker || "auto";
+  select.disabled = !!(data.busy || pending);
+  const probeList = byId("broker-probe-list");
+  if (probeList) {
+    const probe = data.brokerProbe && typeof data.brokerProbe === "object" ? data.brokerProbe : {};
+    const probeSig = JSON.stringify(probe);
+    if (probeList.dataset.signature !== probeSig) {
+      probeList.dataset.signature = probeSig;
+      probeList.replaceChildren(...Object.values(probe).map(item => {
+        const pill = document.createElement("span");
+        pill.className = "broker-pill";
+        pill.dataset.ok = String(!!item.ok);
+        pill.textContent = item.ok ? `${item.name}: ${item.ms} мс` : `${item.name}: Недоступен`;
+        return pill;
+      }));
+    }
+  }
+}
+
+byId("internet-broker")?.addEventListener("change", () => {
+  perform("internet-broker", {broker: byId("internet-broker").value}, false);
+});
+byId("probe-brokers")?.addEventListener("click", async () => {
+  const btn = byId("probe-brokers");
+  btn.disabled = true;
+  btn.textContent = "Проверка…";
+  try {
+    await perform("probe-brokers", {}, false);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Проверить серверы";
+  }
+});
 
 byId("linux-quit").onclick = () => perform("quit", {}, false);
 for (const id of ["visible", "game", "locked", "opacity", "scale"]) {

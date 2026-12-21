@@ -454,6 +454,7 @@ class DesktopUI:
         from update_check import Checker
         self.updates = Checker()
         self.pending_installer = None
+        self.broker_probe = {}
         migrate_windows_autostart()
         self.root = app.root
         self.actions = queue.Queue(maxsize=24)
@@ -714,6 +715,7 @@ class DesktopUI:
     def state(self):
         from network import ROOM_LIMIT
         from voice_input import list_input_devices
+        from internet_room import broker_options
         app = self.app
         lib = saved_bubbles()
         voice = getattr(app, 'voice', None)
@@ -747,7 +749,10 @@ class DesktopUI:
                     micError=str(getattr(voice, 'error', '')) if voice else '',
                     discordRpcEnabled=bool(getattr(app, 'discord_rpc_enabled', False)),
                     discordClientId=str(getattr(app, 'discord_client_id', '')),
-                    discordStatus=str(getattr(discord, 'status', 'Выключено')) if discord else 'Выключено')
+                    discordStatus=str(getattr(discord, 'status', 'Выключено')) if discord else 'Выключено',
+                    internetBroker=getattr(app, 'internet_broker', 'auto'),
+                    internetBrokers=broker_options(),
+                    brokerProbe=dict(getattr(self, 'broker_probe', {})))
 
     def dispatch(self, data):
         app = self.app
@@ -818,6 +823,15 @@ class DesktopUI:
             return self.state()
         if command == 'reset-positions':
             app.reset_positions()
+            return self.state()
+        if command == 'internet-broker':
+            from internet_room import normalize_broker
+            app.internet_broker = normalize_broker(data.get('broker'))
+            app.schedule_settings_save()
+            return self.state()
+        if command == 'probe-brokers':
+            from internet_room import probe_brokers
+            self.broker_probe = probe_brokers()
             return self.state()
         if command == "import-package":
             if status["busy"]: raise ValueError("Выйдите из комнаты перед импортом.")

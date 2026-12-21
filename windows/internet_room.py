@@ -7,6 +7,7 @@ import math
 import queue
 import re
 import secrets
+import socket
 import ssl
 import threading
 import time
@@ -22,6 +23,88 @@ from diagnostics import event, error_details
 
 BROKER = "demo.elxmqtt.ru"
 PORT = 8883
+BROKERS = (
+    {
+        "id": "elxmqtt",
+        "name": "ELX-MQTT (основной, РФ)",
+        "host": "demo.elxmqtt.ru",
+        "port": 8883,
+        "username": "demo",
+        "password": "demo1234",
+        "chunk": 48 * 1024,
+    },
+    {
+        "id": "emqx",
+        "name": "EMQX Public (резерв 1)",
+        "host": "broker.emqx.io",
+        "port": 8883,
+        "username": None,
+        "password": None,
+        "chunk": 2400,
+    },
+    {
+        "id": "hivemq",
+        "name": "HiveMQ Public (резерв 2)",
+        "host": "broker.hivemq.com",
+        "port": 8883,
+        "username": None,
+        "password": None,
+        "chunk": 2400,
+    },
+)
+BROKERS_BY_ID = {spec["id"]: spec for spec in BROKERS}
+DEFAULT_BROKER = "auto"
+
+
+def normalize_broker(value):
+    return value if isinstance(value, str) and (value == "auto" or value in BROKERS_BY_ID) else DEFAULT_BROKER
+
+
+def broker_options():
+    return [
+        {"id": "auto", "name": "Авто (с резервами)", "host": ""},
+        *(
+            {"id": spec["id"], "name": spec["name"], "host": f"{spec['host']}:{spec['port']}"}
+            for spec in BROKERS
+        ),
+    ]
+
+
+def probe_brokers(timeout=3.0):
+    results = {}
+    lock = threading.Lock()
+
+    def check(spec):
+        started = time.monotonic()
+        ok = False
+        ms = None
+        try:
+            sock = socket.create_connection((spec["host"], spec["port"]), timeout=timeout)
+            try:
+                ctx = broker_tls_context()
+                with ctx.wrap_socket(sock, server_hostname=spec["host"]):
+                    ok = True
+                    ms = round((time.monotonic() - started) * 1000)
+            except BaseException:
+                sock.close()
+                raise
+        except OSError:
+            ok = False
+            ms = None
+        with lock:
+            results[spec["id"]] = {
+                "ok": ok,
+                "ms": ms,
+                "name": spec["name"],
+                "host": f"{spec['host']}:{spec['port']}",
+            }
+
+    threads = [threading.Thread(target=check, args=(spec,), daemon=True) for spec in BROKERS]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=timeout + 1.0)
+    return {spec["id"]: results[spec["id"]] for spec in BROKERS if spec["id"] in results}
 TICK = .2
 HEARTBEAT = 4
 PEER_TIMEOUT = 18
@@ -44,13 +127,34 @@ def _encode(raw):
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
 
+def _format_token(prefix, broker_id, raw):
+    encoded = _encode(raw)
+    if broker_id == "elxmqtt":
+        return prefix + encoded
+    if broker_id not in BROKERS_BY_ID:
+        raise ValueError("Неизвестный сервер интернет-комнат")
+    return f"{prefix}{broker_id}-{encoded}"
+
+
+def _parse_token(value, prefix):
+    if not isinstance(value, str):
+        raise ValueError("Неверное интернет-приглашение или сохранение комнаты")
+    match = re.fullmatch(re.escape(prefix) + r"(?:([a-z0-9]+)-)?([A-Za-z0-9_-]{86})", value)
+    if not match:
+        raise ValueError("Неверное интернет-приглашение или сохранение комнаты")
+    broker_id = match.group(1) or "elxmqtt"
+    if broker_id not in BROKERS_BY_ID:
+        raise ValueError("Неверное интернет-приглашение или сохранение комнаты")
+    encoded = match.group(2)
+    raw = base64.urlsafe_b64decode(encoded + "==")
+    if _encode(raw) != encoded:
+        raise ValueError("Неверное интернет-приглашение или сохранение комнаты")
+    return raw[:32], raw[32:], broker_id
+
+
 def _token(value, prefix):
-    if not isinstance(value, str) or not re.fullmatch(re.escape(prefix) + r"[A-Za-z0-9_-]{86}", value):
-        raise ValueError("Неверное интернет-приглашение или сохранение комнаты")
-    raw = base64.urlsafe_b64decode(value[len(prefix):] + "==")
-    if _encode(raw) != value[len(prefix):]:
-        raise ValueError("Неверное интернет-приглашение или сохранение комнаты")
-    return raw[:32], raw[32:]
+    secret, key, _ = _parse_token(value, prefix)
+    return secret, key
 
 
 def _participant_id(public):
@@ -88,29 +192,36 @@ def _player(raw):
 
 
 class InternetClient:
-    def __init__(self, nick, model, invite=None, *, host_credentials=None, count=0):
+    def __init__(self, nick, model, invite=None, *, host_credentials=None, count=0, broker=DEFAULT_BROKER):
         self._is_host = invite is None
         self.host_credentials = None
         if self._is_host:
             if host_credentials is None:
                 secret, self._signer = secrets.token_bytes(32), Ed25519PrivateKey.generate()
+                choice = normalize_broker(broker)
+                candidates = [spec["id"] for spec in BROKERS] if choice == "auto" else [choice]
             else:
-                secret, private = _token(host_credentials, "BPH2-")
+                secret, private, cred_broker = _parse_token(host_credentials, "BPH2-")
                 self._signer = Ed25519PrivateKey.from_private_bytes(private)
+                candidates = [cred_broker]
             public = self._signer.public_key().public_bytes_raw()
-            self.host_credentials = "BPH2-" + _encode(secret + self._signer.private_bytes_raw())
-            invite = "BP2-" + _encode(secret + public)
         else:
             if host_credentials is not None:
                 raise ValueError("Сохранение хоста доступно только создателю комнаты")
-            secret, public = _token(invite, "BP2-")
+            secret, public, invite_broker = _parse_token(invite, "BP2-")
             self._signer = Ed25519PrivateKey.generate()
+            candidates = [invite_broker]
         self._public = self._signer.public_key().public_bytes_raw()
         # The host ID is unique to this run; the invitation remains stable.
         self.id = secrets.token_hex(16) if self._is_host else _participant_id(self._public)
         self._own = dict(id=self.id, nick=_label(nick, 48), model=_label(model, 256),
                          count=count, pose="idle", cursor=[0., 0.], speaking=False, afk=False)
-        self.invite = invite
+        self.broker_id = candidates[0]
+        self.broker_name = BROKERS_BY_ID[self.broker_id]["name"]
+        self.asset_chunk = BROKERS_BY_ID[self.broker_id]["chunk"]
+        self.invite = _format_token("BP2-", self.broker_id, secret + public)
+        if self._is_host:
+            self.host_credentials = _format_token("BPH2-", self.broker_id, secret + self._signer.private_bytes_raw())
         self._verify = Ed25519PublicKey.from_public_bytes(public)
         self._topic = "bongoparty/v3/" + _key(secret, b"topic").hex()
         self._crypt = {role: AESGCM(_key(secret, role)) for role in (b"H", b"G")}
@@ -127,30 +238,70 @@ class InternetClient:
         self._dirty = True
         self.events = queue.Queue(maxsize=3)
         self.assets = queue.Queue(maxsize=32)
-        self._mqtt = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="bp-" + self.id,
-                                 clean_session=True, reconnect_on_failure=False)
-        self._mqtt.username_pw_set("demo", "demo1234")
-        self._mqtt.tls_set_context(broker_tls_context())
-        self._mqtt.connect_timeout = 5
-        self._mqtt.on_connect = self._on_connect
-        self._mqtt.on_subscribe = self._on_subscribe
-        self._mqtt.on_message = self._on_message
-        self._mqtt.on_disconnect = self._on_disconnect
-        event("internet_connect_start", host=self._is_host)
+        self._mqtt = None
+        self._active_mqtt = None
+        connect_timeout = 3 if len(candidates) > 1 else 5
+        ready_timeout = 4 if len(candidates) > 1 else 7
+        last_error = None
         try:
-            self._mqtt.connect(BROKER, PORT, keepalive=20)
-            self._mqtt.loop_start()
-            if not self._ready.wait(8) or self._failure:
-                raise ConnectionError(self._failure or "Сервер интернет-комнат не ответил")
-            threading.Thread(target=self._run, daemon=True).start()
-            self._notify()
-            event("internet_connect_ready", host=self._is_host)
-        except BaseException as error:
-            event("internet_connect_error", **error_details(error))
+            for broker_id in candidates:
+                spec = BROKERS_BY_ID[broker_id]
+                self._ready.clear()
+                self._failure = None
+                client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="bp-" + self.id,
+                                     clean_session=True, reconnect_on_failure=False)
+                if spec["username"]:
+                    client.username_pw_set(spec["username"], spec["password"])
+                client.tls_set_context(broker_tls_context())
+                client.connect_timeout = connect_timeout
+                client.on_connect = self._on_connect
+                client.on_subscribe = self._on_subscribe
+                client.on_message = self._on_message
+                client.on_disconnect = self._on_disconnect
+                self._active_mqtt = client
+                event("internet_connect_start", host=self._is_host, broker=broker_id)
+                try:
+                    client.connect(spec["host"], spec["port"], keepalive=20)
+                    client.loop_start()
+                    if not self._ready.wait(ready_timeout) or self._failure:
+                        raise ConnectionError(self._failure or "Сервер интернет-комнат не ответил")
+                    self._mqtt = client
+                    self.broker_id = broker_id
+                    self.broker_name = spec["name"]
+                    self.asset_chunk = spec["chunk"]
+                    self.invite = _format_token("BP2-", broker_id, secret + public)
+                    if self._is_host:
+                        self.host_credentials = _format_token("BPH2-", broker_id, secret + self._signer.private_bytes_raw())
+                    threading.Thread(target=self._run, daemon=True).start()
+                    self._notify()
+                    event("internet_connect_ready", host=self._is_host, broker=broker_id)
+                    return
+                except BaseException as error:
+                    last_error = error
+                    event("internet_connect_error", broker=broker_id, **error_details(error))
+                    self._active_mqtt = None
+                    try:
+                        client.disconnect()
+                    except OSError:
+                        pass
+                    try:
+                        client.loop_stop()
+                    except Exception:
+                        pass
+                    if not isinstance(error, (OSError, ConnectionError, TimeoutError)):
+                        raise
+            if len(candidates) == 1:
+                message = f"Сервер {BROKERS_BY_ID[candidates[0]]['name']} не ответил. Выберите другой сервер в Настройках."
+            else:
+                message = "Ни один сервер интернет-комнат не ответил. Проверьте подключение или используйте LAN."
+            raise ConnectionError(message) from last_error
+        except BaseException:
             self.close()
             raise
 
     def _on_connect(self, client, userdata, flags, reason, properties):
+        if client is not self._active_mqtt:
+            return
         event("mqtt_connect", reason_code=getattr(reason, "value", None), rejected=reason.is_failure)
         if reason.is_failure:
             self._fail("Сервер интернет-комнат отклонил подключение")
@@ -158,12 +309,16 @@ class InternetClient:
             client.subscribe(self._topic, qos=0)
 
     def _on_subscribe(self, client, userdata, mid, reasons, properties):
+        if client is not self._active_mqtt:
+            return
         event("mqtt_subscribe", reason_codes=[getattr(reason, "value", None) for reason in reasons])
         if any(reason.is_failure for reason in reasons):
             self._fail("Не удалось открыть интернет-комнату")
         self._ready.set()
 
     def _on_disconnect(self, client, userdata, flags, reason, properties):
+        if client is not self._active_mqtt:
+            return
         event("mqtt_disconnect", reason_code=getattr(reason, "value", None), reason_name=str(reason)[:100],
               from_server=getattr(flags, "is_disconnect_packet_from_server", None),
               intentional=self._closed.is_set())
@@ -196,19 +351,22 @@ class InternetClient:
         members = [self._own.copy(), *(data[0] for data in self._peers.values())]
         self._queue("state", members)
 
-    def _publish(self, kind="state"):
+    def _publish(self, kind="state", client=None):
         self._next_seq += 1
-        self._publish_message(dict(kind=kind, seq=self._next_seq, player=self._own, challenge=""))
+        self._publish_message(dict(kind=kind, seq=self._next_seq, player=self._own, challenge=""), client=client)
         self._last_sent = time.monotonic()
         self._dirty = False
 
-    def _publish_message(self, msg):
+    def _publish_message(self, msg, client=None):
+        target = client or self._mqtt
+        if target is None:
+            return
         raw = json.dumps(msg, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
         role = self._role
         nonce = secrets.token_bytes(12)
         signer = b"" if self._is_host else self._public
         body = role + signer + nonce + self._crypt[role].encrypt(nonce, raw, role + signer)
-        self._mqtt.publish(self._topic, body + self._signer.sign(body), qos=0, retain=False)
+        target.publish(self._topic, body + self._signer.sign(body), qos=0, retain=False)
 
     def send_asset(self, target, frame):
         with self._lock:
@@ -232,6 +390,8 @@ class InternetClient:
             pass
 
     def _on_message(self, client, userdata, message):
+        if client is not self._active_mqtt:
+            return
         data = message.payload
         role = data[:1]
         if (message.retain or not 93 <= len(data) <= ASSET_LIMIT or role not in self._crypt or
@@ -360,6 +520,10 @@ class InternetClient:
         entry = dict(id=secrets.token_hex(16), text=text, time=time.time())
         clean_bubble = sanitize_bubble(bubble)
         if clean_bubble is not None:
+            if self.asset_chunk < 48 * 1024:
+                encoded_bubble = json.dumps(clean_bubble, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                if len(encoded_bubble) > 2200:
+                    clean_bubble = {'style': 'night'}
             entry['bubble'] = clean_bubble
         with self._lock:
             if self._failure or self._closed.is_set():
@@ -369,11 +533,19 @@ class InternetClient:
             self._notify()
 
     def close(self):
+        mqtt_client = None
         with self._lock:
             if self._closed.is_set():
                 return
             self._closed.set()
             event("internet_close", failed=self._failure is not None, peers=len(self._peers))
-            if self._mqtt.is_connected() and not self._failure:
-                self._publish("leave")
-            self._mqtt.disconnect()
+            mqtt_client = self._mqtt
+            self._mqtt = None
+            if mqtt_client is not None and mqtt_client.is_connected() and not self._failure:
+                self._publish("leave", client=mqtt_client)
+        if mqtt_client is not None:
+            try:
+                mqtt_client.disconnect()
+            except OSError:
+                pass
+            mqtt_client.loop_stop()
