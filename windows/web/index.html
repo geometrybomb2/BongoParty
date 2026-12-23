@@ -76,6 +76,14 @@
               <div class="fields">
                 <label class="wide">Сервер для создания комнаты<select id="internet-broker"></select></label>
               </div>
+              <div id="custom-broker-fields" class="fields" hidden>
+                <label>Адрес (IP или домен)<input id="custom-broker-host" maxlength="128" placeholder="185.x.x.x или mqtt.example.ru" autocomplete="off"></label>
+                <label>Порт<input id="custom-broker-port" type="number" min="1" max="65535" value="1883"></label>
+                <label>Логин (необязательно)<input id="custom-broker-user" maxlength="64" autocomplete="off"></label>
+                <label>Пароль (необязательно)<input id="custom-broker-pass" type="password" maxlength="128" autocomplete="off"></label>
+                <label class="wide bc-check"><span>Использовать TLS (порт 8883)</span><input id="custom-broker-tls" type="checkbox"></label>
+                <small class="wide setting-hint">BongoParty шифрует весь трафик комнаты (AES-GCM + Ed25519), поэтому свой VPS на порту 1883 без домена тоже защищён.</small>
+              </div>
               <small class="setting-hint">В режиме «Авто» BongoParty сам переключится на резервный сервер, если основной недоступен. При входе по приглашению сервер друга выбирается автоматически.</small>
               <div class="buttons">
                 <button type="button" id="probe-brokers">Проверить серверы</button>

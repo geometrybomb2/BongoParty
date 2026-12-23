@@ -715,7 +715,7 @@ class DesktopUI:
     def state(self):
         from network import ROOM_LIMIT
         from voice_input import list_input_devices
-        from internet_room import broker_options
+        from internet_room import DEFAULT_CUSTOM_BROKER, broker_options
         app = self.app
         lib = saved_bubbles()
         voice = getattr(app, 'voice', None)
@@ -752,6 +752,7 @@ class DesktopUI:
                     discordStatus=str(getattr(discord, 'status', 'Выключено')) if discord else 'Выключено',
                     internetBroker=getattr(app, 'internet_broker', 'auto'),
                     internetBrokers=broker_options(),
+                    customBroker=dict(getattr(app, 'custom_broker', DEFAULT_CUSTOM_BROKER)),
                     brokerProbe=dict(getattr(self, 'broker_probe', {})))
 
     def dispatch(self, data):
@@ -825,13 +826,15 @@ class DesktopUI:
             app.reset_positions()
             return self.state()
         if command == 'internet-broker':
-            from internet_room import normalize_broker
+            from internet_room import normalize_broker, normalize_custom_broker
             app.internet_broker = normalize_broker(data.get('broker'))
+            if 'customBroker' in data:
+                app.custom_broker = normalize_custom_broker(data.get('customBroker'))
             app.schedule_settings_save()
             return self.state()
         if command == 'probe-brokers':
             from internet_room import probe_brokers
-            self.broker_probe = probe_brokers()
+            self.broker_probe = probe_brokers(custom=getattr(app, 'custom_broker', None))
             return self.state()
         if command == "import-package":
             if status["busy"]: raise ValueError("Выйдите из комнаты перед импортом.")

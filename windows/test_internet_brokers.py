@@ -16,7 +16,10 @@ from internet_room import (
     _format_token,
     _parse_token,
     broker_options,
+    build_broker_spec,
     normalize_broker,
+    normalize_custom_broker,
+    probe_brokers,
 )
 from model_share import ModelShare, model_key
 from pet_layers import validate
@@ -30,7 +33,7 @@ tok_legacy = _format_token("BP2-", "elxmqtt", raw)
 assert tok_legacy.startswith("BP2-") and len(tok_legacy) == 4 + 86
 assert _parse_token(tok_legacy, "BP2-") == (secret, pub, "elxmqtt")
 
-for bid in ("emqx", "hivemq"):
+for bid in ("bongo", "emqx", "hivemq"):
     tok = _format_token("BP2-", bid, raw)
     assert tok.startswith(f"BP2-{bid}-")
     assert _parse_token(tok, "BP2-") == (secret, pub, bid)
@@ -46,6 +49,7 @@ except ValueError:
 
 # 2. normalize_broker and broker_options
 assert normalize_broker("auto") == "auto"
+assert normalize_broker("bongo") == "bongo"
 assert normalize_broker("elxmqtt") == "elxmqtt"
 assert normalize_broker("emqx") == "emqx"
 assert normalize_broker("hivemq") == "hivemq"
@@ -53,7 +57,96 @@ assert normalize_broker("invalid") == "auto"
 assert normalize_broker(None) == "auto"
 opts = broker_options()
 assert opts[0]["id"] == "auto"
-assert [o["id"] for o in opts[1:]] == [b["id"] for b in BROKERS]
+assert [o["id"] for o in opts[1:-1]] == [b["id"] for b in BROKERS]
+assert opts[-1]["id"] == "custom"
+
+# 2b. Custom broker normalization, tokens, and build_broker_spec
+custom_tok = _format_token("BP2-", "custom", raw)
+assert custom_tok.startswith("BP2-custom-")
+assert _parse_token(custom_tok, "BP2-") == (secret, pub, "custom")
+custom_h_tok = _format_token("BPH2-", "custom", raw)
+assert _parse_token(custom_h_tok, "BPH2-") == (secret, pub, "custom")
+
+assert normalize_broker("custom") == "custom"
+cfg_tcp = normalize_custom_broker({"host": " 185.10.20.30 ", "port": 1883, "tls": False, "username": " bp ", "password": "secret"})
+spec_tcp = build_broker_spec("custom", cfg_tcp)
+assert spec_tcp["host"] == "185.10.20.30" and spec_tcp["port"] == 1883 and spec_tcp["tls"] is False and spec_tcp["username"] == "bp"
+spec_tls = build_broker_spec("custom", {"host": "mqtt.example.ru", "port": 8883, "tls": True})
+assert spec_tls["tls"] is True and spec_tls["username"] is None and spec_tls["chunk"] == 48 * 1024
+try:
+    build_broker_spec("custom", {"host": ""})
+    raise AssertionError("Expected ValueError for empty custom host")
+except ValueError:
+    pass
+
+# 2c. Silent auto-reconnect after unexpected disconnect (no error event)
+created_clients = []
+
+
+class ReconnectFakeMqtt:
+    def __init__(self, *args, **kwargs):
+        self.on_connect = None
+        self.on_subscribe = None
+        self.on_message = None
+        self.on_disconnect = None
+        self.connected = False
+        created_clients.append(self)
+
+    def username_pw_set(self, u, p):
+        pass
+
+    def tls_set_context(self, ctx):
+        pass
+
+    def connect(self, host, port, keepalive=20):
+        pass
+
+    def loop_start(self):
+        self.connected = True
+        if self.on_connect:
+            self.on_connect(self, None, None, SimpleNamespace(is_failure=False, value=0), None)
+        if self.on_subscribe:
+            self.on_subscribe(self, None, 1, [SimpleNamespace(is_failure=False, value=0)], None)
+
+    def publish(self, topic, payload, qos=0, retain=False):
+        pass
+
+    def subscribe(self, topic, qos=0):
+        pass
+
+    def is_connected(self):
+        return self.connected
+
+    def disconnect(self):
+        self.connected = False
+
+    def loop_stop(self):
+        pass
+
+
+with patch.object(internet_room.mqtt, "Client", ReconnectFakeMqtt):
+    rc = InternetClient("RecHost", "a" * 64, broker="custom", custom_broker={"host": "127.0.0.1", "port": 1883, "tls": False})
+    try:
+        assert len(created_clients) == 1
+        first_mqtt = created_clients[0]
+        # Simulate unexpected disconnect after initial connect
+        first_mqtt.connected = False
+        rc._on_disconnect(first_mqtt, None, SimpleNamespace(is_disconnect_packet_from_server=False), SimpleNamespace(value=128), None)
+        assert rc._failure is None
+        assert rc._reconnecting is True
+        # Wait for _run loop to reconnect silently
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and rc._reconnecting:
+            time.sleep(0.05)
+        assert not rc._reconnecting, "expected silent reconnect to finish"
+        assert rc._failure is None
+        assert len(created_clients) == 2
+        # Confirm no error event was emitted
+        while not rc.events.empty():
+            kind, _ = rc.events.get_nowait()
+            assert kind != "error", f"unexpected error event: {kind}"
+    finally:
+        rc.close()
 
 # 3. Auto-fallback skips failed broker and connects to next working backup
 attempted = []
@@ -78,7 +171,7 @@ class FakeMqtt:
     def connect(self, host, port, keepalive=20):
         self.host = host
         attempted.append((host, self.creds))
-        if host == "demo.elxmqtt.ru":
+        if host in ("157.228.135.199", "demo.elxmqtt.ru"):
             raise TimeoutError("simulated outage")
 
     def loop_start(self):
@@ -107,8 +200,9 @@ class FakeMqtt:
 with patch.object(internet_room.mqtt, "Client", FakeMqtt):
     hc = InternetClient("Host", "a" * 64, broker="auto")
     try:
-        assert attempted[0] == ("demo.elxmqtt.ru", ("demo", "demo1234"))
-        assert attempted[1] == ("broker.emqx.io", None)
+        assert attempted[0] == ("157.228.135.199", ("bongoparty", "bp-public-2026"))
+        assert attempted[1] == ("demo.elxmqtt.ru", ("demo", "demo1234"))
+        assert attempted[2] == ("broker.emqx.io", None)
         assert hc.broker_id == "emqx"
         assert hc.asset_chunk == 2400
         assert hc.invite.startswith("BP2-emqx-")
@@ -170,7 +264,45 @@ with tempfile.TemporaryDirectory() as tmp:
         s_share.close()
         r_share.close()
 
-# 5. Live 2-client roundtrip on backup broker emqx (with large constructed bubble fallback)
+# 5. Live 2-client roundtrip on primary broker bongo (via auto) with full custom bubble intact
+probe = probe_brokers(timeout=3.0)
+assert probe["bongo"]["ok"] is True, f"bongo probe failed: {probe}"
+
+host = guest = None
+try:
+    host = InternetClient("HostBP", "a" * 64, broker="auto")
+    assert host.broker_id == "bongo" and host.asset_chunk == 48 * 1024 and host.invite.startswith("BP2-bongo-")
+    guest = InternetClient("GuestBP", "b" * 64, invite=host.invite)
+    assert guest.broker_id == "bongo"
+
+    large_bubble = {"style": "custom", "hash": "1" * 16, "data": "B" * 3500}
+    host.chat("Привет через BongoParty RU", bubble=large_bubble)
+
+    deadline = time.monotonic() + 8
+    got_entry = None
+    while time.monotonic() < deadline:
+        try:
+            kind, members = guest.events.get(timeout=0.5)
+        except queue.Empty:
+            continue
+        if kind == "state":
+            for m in members:
+                if m["nick"] == "HostBP":
+                    for c in m.get("chat", []):
+                        if c["text"] == "Привет через BongoParty RU":
+                            got_entry = c
+                            break
+        if got_entry is not None:
+            break
+    assert got_entry is not None, "guest did not receive chat over bongo"
+    assert got_entry.get("bubble") == large_bubble, f"expected full custom bubble on bongo, got {got_entry.get('bubble')}"
+finally:
+    if guest:
+        guest.close()
+    if host:
+        host.close()
+
+# 6. Live 2-client roundtrip on backup broker emqx (with large constructed bubble fallback)
 host = guest = None
 try:
     host = InternetClient("HostBP", "a" * 64, broker="emqx")
@@ -203,4 +335,4 @@ finally:
     if host:
         host.close()
 
-print("PASS: internet broker tokens, auto-fallback, 2400B ModelShare chunking, and live emqx roundtrip")
+print("PASS: internet broker tokens, auto-fallback, 2400B ModelShare chunking, live bongo (full bubble) & emqx roundtrip")

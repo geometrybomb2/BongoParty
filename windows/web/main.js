@@ -574,6 +574,16 @@ byId("mic-hotkey-btn").onclick = () => {
 };
 
 
+function readCustomBrokerForm() {
+  return {
+    host: (byId("custom-broker-host")?.value || "").trim(),
+    port: Number(byId("custom-broker-port")?.value || (byId("custom-broker-tls")?.checked ? 8883 : 1883)),
+    tls: !!byId("custom-broker-tls")?.checked,
+    username: (byId("custom-broker-user")?.value || "").trim(),
+    password: byId("custom-broker-pass")?.value || ""
+  };
+}
+
 function updateBrokerUI(data) {
   const select = byId("internet-broker");
   if (!select) return;
@@ -583,8 +593,32 @@ function updateBrokerUI(data) {
     select.dataset.signature = sig;
     select.replaceChildren(...options.map(item => new Option(item.name, item.id)));
   }
-  if (document.activeElement !== select) select.value = data.internetBroker || "auto";
-  select.disabled = !!(data.busy || pending);
+  const activeBroker = data.internetBroker || "auto";
+  if (document.activeElement !== select) select.value = activeBroker;
+  const locked = !!(data.busy || pending);
+  select.disabled = locked;
+  const customWrap = byId("custom-broker-fields");
+  if (customWrap) {
+    customWrap.hidden = activeBroker !== "custom";
+    const cfg = data.customBroker || {};
+    const fields = [
+      ["custom-broker-host", cfg.host || ""],
+      ["custom-broker-port", String(cfg.port ?? (cfg.tls ? 8883 : 1883))],
+      ["custom-broker-user", cfg.username || ""],
+      ["custom-broker-pass", cfg.password || ""],
+    ];
+    for (const [id, value] of fields) {
+      const el = byId(id);
+      if (!el) continue;
+      el.disabled = locked;
+      if (document.activeElement !== el) el.value = value;
+    }
+    const tlsEl = byId("custom-broker-tls");
+    if (tlsEl) {
+      tlsEl.disabled = locked;
+      tlsEl.checked = !!cfg.tls;
+    }
+  }
   const probeList = byId("broker-probe-list");
   if (probeList) {
     const probe = data.brokerProbe && typeof data.brokerProbe === "object" ? data.brokerProbe : {};
@@ -602,8 +636,25 @@ function updateBrokerUI(data) {
   }
 }
 
-byId("internet-broker")?.addEventListener("change", () => {
-  perform("internet-broker", {broker: byId("internet-broker").value}, false);
+let customBrokerTimer;
+function saveBrokerSelection() {
+  perform("internet-broker", {broker: byId("internet-broker").value, customBroker: readCustomBrokerForm()}, false);
+}
+byId("internet-broker")?.addEventListener("change", saveBrokerSelection);
+for (const id of ["custom-broker-host", "custom-broker-port", "custom-broker-user", "custom-broker-pass"]) {
+  byId(id)?.addEventListener("input", () => {
+    clearTimeout(customBrokerTimer);
+    customBrokerTimer = setTimeout(saveBrokerSelection, 450);
+  });
+}
+byId("custom-broker-tls")?.addEventListener("change", () => {
+  const tls = !!byId("custom-broker-tls").checked;
+  const portEl = byId("custom-broker-port");
+  if (portEl && ((tls && portEl.value === "1883") || (!tls && portEl.value === "8883"))) {
+    portEl.value = tls ? "8883" : "1883";
+  }
+  clearTimeout(customBrokerTimer);
+  saveBrokerSelection();
 });
 byId("probe-brokers")?.addEventListener("click", async () => {
   const btn = byId("probe-brokers");
